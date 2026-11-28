@@ -17,21 +17,6 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/// 以及定位与安装器一同部署的 sherpa 运行库）。
-std::string SelfExePath() {
-    char buffer[4096];
-    const ssize_t n = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
-    if (n <= 0) return {};
-    buffer[n] = '\0';
-    return buffer;
-}
-
-std::string DirName(const std::string& path) {
-    const size_t slash = path.find_last_of('/');
-    if (slash == std::string::npos) return ".";
-    return slash == 0 ? "/" : path.substr(0, slash);
-}
-
 #if defined(HAVE_SHERPA_ONNX)
 #include <sherpa-onnx/c-api/c-api.h>
 #endif

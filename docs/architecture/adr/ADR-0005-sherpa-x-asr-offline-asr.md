@@ -23,21 +23,22 @@
   - `SherpaOfflineAsrEngine`：`Name()="sherpa_offline"`。
 - 理由：与 RealtimeAsrEngine 先例一致（ADR-2026-08-07 D3，SRP）；现有流式 zipformer 在线模型（download-model.sh 的 xlarge）继续可用。
 
-### D3：离线模型配置沿用 cjkchar 建模单元，不传 bpe_vocab
+### D3：非流式模型配置与热词 bpe_vocab 规则
 - `SherpaOnnxOfflineRecognizerConfig.model_config`：
   - `transducer.{encoder,decoder,joiner}` 指向 X-ASR 三件套。
   - `tokens` = tokens.txt。
-  - `modeling_unit` 由模型词表形态决定：裸汉字词表用 `cjkchar`；X-ASR 这类只有 `▁汉字` 的词表用 `bpe`，并把热词逐字拆开（见 `sherpa_paths.cc`），避免第二个汉字起被编码成 `<unk>`。
-  - `bpe_vocab` 必须留空。传 `bpe.model`（sentencepiece 二进制 proto）会让 `Ssentencepiece::LoadVocab` 解析失败并 `exit(-1)` 终止进程；热词编码在 cjkchar 模式下不依赖 bpe 词表。
+  - `modeling_unit` 与 `bpe_vocab`：
+    - 无热词时保持默认 `modeling_unit="cjkchar"`、`bpe_vocab` 留空、`decoding_method="greedy_search"`。
+    - 启用热词时按已校验的 `tokens.txt` 形态决定编码：裸汉字词表用 `cjkchar`（`bpe_vocab` 留空）；X-ASR 这类只有 `▁汉字` 的词表用 `bpe`，把热词逐字拆开（见 `sherpa_paths.cpp`），并把 `bpe_vocab` 指向已校验的 `tokens.txt`（`ResolveSherpaBpeVocab`），避免第二个汉字起被编码成 `<unk>`。
+    - **严禁**把 `bpe.model`（sentencepiece 二进制 proto）传给 `bpe_vocab`：`Ssentencepiece::LoadVocab` 期望文本词表，传二进制 proto 会解析失败并 `exit(-1)` 终止宿主进程；同时也绝不加载目录中未纳入清单校验的 `bpe.vocab`。
   - `num_threads`/`provider="cpu"` 沿用现有配置。
   - `decoding_method`：无热词 `greedy_search`，有热词 `modified_beam_search`。
-  - `enable_endpoint` 概念不存在于离线；断句仍由 Pipeline VAD 主导。
-- 模型/热词路径探测抽到 `src/addon/asr/utils/sherpa_paths.{h,cpp}`，与流式后端共用。
+  - `enable_endpoint` 概念不存在于非流式；断句仍由 Pipeline VAD 主导。
+- 热词探测与编码逻辑抽到 `src/addon/asr/utils/sherpa_paths.{h,cpp}`，与流式后端共用。
 
-### D4：配置层新增离线后端开关
-- `voiceinput-config.h` 后端枚举新增 `sherpa_offline`（与现有 4 后端平级），或 Sherpa 配置加 `UseOffline` 布尔。
-- 优先方案：新增独立枚举项 `sherpa_offline`（显式、与 `Enum/3` 风格一致），UI 文案 "Sherpa-ONNX (Local Offline)"。
-- `engine.cpp::CreateAsrEngine` 增加对应分支，复用 `modelDir`/`numThreads`/`hotwords*` 配置字段。
+### D4：配置层新增非流式后端开关
+- `voiceinput-config.h` 后端枚举新增 `sherpa_offline`（与现有后端平级），UI 展示文案为「Sherpa-ONNX X-ASR 本地非流式」（`Sherpa-ONNX X-ASR (Local Non-streaming)`）。
+- `engine_backend.cpp::CreateAsrEngine` 增加对应分支；模型路径不再由 `ModelDir` 手填，改由内置受控清单与模型管理页统一管理（仅保留 `numThreads`/`hotwords*`/`autoCommit` 配置项）。
 
 ### D5：CMake 与依赖零改动
 - 本地 submodule（34eba5a，上游 master）已含离线 zipformer2 transducer 编译单元与 C API；`HAVE_SHERPA_ONNX` 编译定义已覆盖。
