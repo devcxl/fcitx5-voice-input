@@ -101,6 +101,10 @@ void Pipeline::SetLLMClient(std::unique_ptr<LLMClient> client) {
     results_->SetLLMClient(std::shared_ptr<LLMClient>(std::move(client)));
 }
 
+void Pipeline::SetLLMStream(bool stream) {
+    results_->SetLLMStream(stream);
+}
+
 void Pipeline::SetAsrEngine(std::unique_ptr<AsrEngine> engine) {
     std::shared_ptr<AsrEngine> enginePtr = std::move(engine);
     if (enginePtr) {

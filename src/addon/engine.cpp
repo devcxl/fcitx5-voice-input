@@ -254,6 +254,11 @@ void VoiceInputEngine::setSubConfig(const std::string& path,
     }
 
     if (!initialized_) return;
+    // LLM 后处理配置位于 asr/openai 子配置但跨所有 ASR 后端生效，
+    // 保存 asr/openai 时始终热更新 LLM 客户端（不依赖当前活跃 ASR 后端）。
+    if (path == "asr/openai") {
+        ReloadLlmClient();
+    }
     // 非活跃后端的配置变化不重建引擎（避免为无关改动加载本地模型）。
     if (BackendForSubConfigPath(path) == *config_.activeBackend) {
         ReloadAsrBackend("sub-config");
@@ -428,11 +433,14 @@ void VoiceInputEngine::InitializeIfNeeded() {
     pipeline_->Init(config_);
 
     ReloadAsrBackend("init");
+    ReloadLlmClient();
+}
 
-    // LLM post-processing
-    bool llmEnabled = openaiConfig_.llmEnabled.value();
-    std::string llmModel = openaiConfig_.llmModel.value();
-    pipeline_->SetLLMStream(openaiConfig_.llmStream.value());
+void VoiceInputEngine::ReloadLlmClient() {
+    const bool llmEnabled = openaiConfig_.llmEnabled.value();
+    const std::string llmModel = openaiConfig_.llmModel.value();
+    const bool llmStream = openaiConfig_.llmStream.value();
+    pipeline_->SetLLMStream(llmStream);
     if (llmEnabled && !llmModel.empty()) {
         auto llmConfig = LLMClient::Config{};
         llmConfig.endpoint = *openaiConfig_.baseUrl;
@@ -443,7 +451,10 @@ void VoiceInputEngine::InitializeIfNeeded() {
         auto llm = std::make_unique<LLMClient>(std::move(llmConfig));
         pipeline_->SetLLMClient(std::move(llm));
         FCITX_INFO() << "[voice-input] LLM post-processing enabled: "
-                     << " model=" << llmModel;
+                     << "model=" << llmModel << " stream=" << llmStream;
+    } else {
+        pipeline_->SetLLMClient(nullptr);
+        FCITX_INFO() << "[voice-input] LLM post-processing disabled";
     }
 }
 

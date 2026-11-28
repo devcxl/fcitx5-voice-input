@@ -33,7 +33,7 @@ public:
     void Init(const VoiceInputConfig& config);
     void SetAsrEngine(std::unique_ptr<AsrEngine> engine);
     void SetLLMClient(std::unique_ptr<LLMClient> client);
-    void SetLLMStream(bool stream) { results_->SetLLMStream(stream); }
+    void SetLLMStream(bool stream);
     void SetResultCallback(ResultCallback cb);
     void SetVadStatusCallback(VADWorker::VadStatusCallback cb);
     void SetGeneration(uint64_t gen) { generation_.store(gen); }
