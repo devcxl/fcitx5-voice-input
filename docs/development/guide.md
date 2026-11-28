@@ -12,18 +12,20 @@ Fcitx5 Addon（共享库），多线程架构（主线程 / Capture / VAD Worker
 
 | 依赖 | 说明 |
 |------|------|
-| fcitx5 | pkg-config 名 `fcitx5` / CMake 目标 `Fcitx5Core` |
+| fcitx5 开发包 | Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`，Arch `fcitx5`；pkg-config 名 `fcitx5`（Debian/Ubuntu 回退 `Fcitx5Core`），CMake 目标 `Fcitx5Core` |
+| gettext | 提供 `msgfmt`，编译 `po/` 翻译；`find_program(... REQUIRED)`，配置阶段硬性要求 |
 | jsoncpp | 配置与协议解析 |
 | libcurl (>= 7.86.0) | HTTP/WebSocket 客户端 |
 | zlib | 压缩 |
 | onnxruntime | Silero VAD 推理 |
 | OpenSSL Crypto | 本地模型 SHA-256 校验 |
+| libpulse-simple | **必需**采集基线（PulseAudio，兼容 pipewire-pulse） |
 
 启用 Sherpa 模型管理时还需要 libarchive、Qt 5 或 Qt 6 的 Widgets/DBus 开发文件，以及对应版本的 Fcitx5 Qt WidgetsAddons。模型安装器和配置插件独立于 addon 构建。
 
-**录音后端（至少其一）：** `pipewire-0.3`（libpipewire-0.3）或 `libpulse-simple`。缺少任一只失去对应捕获后端，addon 仍可构建；两个都缺则 CMake 报错。运行期两个库均为 dlopen 延迟加载，无链接期依赖。
+**可选：** `pipewire-0.3`（libpipewire-0.3）仅提供 PulseAudio 不可用时的直连回退；未安装其开发包时不编入该后端，构建不受影响。运行期两个录音库均为 dlopen 延迟加载，无链接期依赖。
 
-各发行版安装命令可参考 [`.github/actions/build/distro/*.sh`](https://github.com/devcxl/fcitx5-voice-input/tree/main/.github/actions/build/distro)（CI 在 7 个发行版容器中验证过）。
+各发行版安装命令可参考 [`.github/actions/build/distro/*.sh`](https://github.com/devcxl/fcitx5-voice-input/tree/main/.github/actions/build/distro)（CI 在 6 个发行版容器中验证过：Ubuntu 24.04/26.04、Debian 12/13、Fedora 44、openSUSE Tumbleweed）。
 
 ## 获取源码
 
@@ -48,10 +50,13 @@ cmake --build build -j"$(nproc)"
 
 | 选项 | 默认 | 说明 |
 |------|------|------|
-| `BUILD_TESTS` | `OFF` | 编译 `tests/` 下的测试 |
-| `ENABLE_SHERPA_ONNX` | `ON` | 编译 Sherpa 本地后端 |
+| `BUILD_TESTS` | `OFF` | 编译 `tests/` 与 `src/model_gui/tests/` 下的测试 |
+| `ENABLE_SHERPA_ONNX` | `ON` | 本地 ASR。优先内嵌编译 `third_party/sherpa-onnx`，其次系统库；`OFF` 时两个本地后端编译为 stub |
 | `ENABLE_MODEL_MANAGER_GUI` | `ON` | 编译本地模型配置插件；关闭后不显示管理入口 |
-| `HAVE_PULSEAUDIO` / `HAVE_PIPEWIRE` | 自动检测 | 音频捕获后端，仅编译进来的后端可用 |
+| `ONNXRUNTIME_ROOT` | (自动探测) | 自定义 ONNX Runtime 安装路径 |
+| `SHERPA_ONNX_ROOT` | (自动探测) | 系统 sherpa-onnx 自定义安装路径（子模块缺失时使用） |
+
+音频捕获后端由依赖探测自动决定，不提供 CMake 开关（`HAVE_PULSEAUDIO` / `HAVE_PIPEWIRE` 只是由探测结果定义的编译宏，`-D` 设置无效）；不安装 `pipewire-0.3` 开发包即不会编入 PipeWire 直连。
 
 ::: warning 不要随意安装
 除非明确需要，构建即可，不要执行 `cmake --install`——安装会写入 `/usr` 等系统路径，覆盖现有 fcitx5 环境。
@@ -74,6 +79,7 @@ ctest --test-dir build --output-on-failure
 ```
 src/addon/
 ├── engine.cpp/.h          # Fcitx5 InputMethodEngineV2 入口
+├── engine_results.cpp     # 识别结果上屏/状态栏/preedit（engine.cpp 拆分）
 ├── engine_backend.cpp/.h  # 后端快照、工厂与热切换
 ├── engine_asr_prepare.cpp/.h # 本地模型异步准备
 ├── types.h                # AudioFrame/SpeechEvent/AsrResult 类型定义
@@ -114,12 +120,12 @@ src/model_gui/             # fcitx5-configtool 的 Qt 模型管理插件
 - **`release.yml`**：打 `v*` tag 触发，生成 draft release（全部发行版 DEB/RPM 产物）。
 - **AUR 包**：[aur.archlinux.org/packages/fcitx5-voice-input](https://aur.archlinux.org/packages/fcitx5-voice-input)，在仓库外部单独维护，不随 CI/Release 构建。
 - **`docs-deploy.yml`**：`docs/` 变更推送主分支后自动构建并部署 GitHub Pages 文档站。
-- onnxruntime 双策略：`system`（发行版系统包）或 `download`（upstream 1.28.0，带缓存）。
+- onnxruntime 双策略：`system`（发行版系统包）或 `download`（官方 NuGet 包 `Microsoft.ML.OnnxRuntime` 1.28.0，含 SHA-256 校验与缓存）。
 
 ## 提交变更
 
 1. 从最新的 `main` 切出分支。
 2. 改动保持手术式：每行 diff 能追溯到要解决的问题；不顺手重构无关代码。
 3. 行为修复先补能复现失败的测试，再修复使其通过。
-4. 若改动涉及架构（新增线程、修改管道阶段、更换协议），同步更新 `docs/architecture/.md`，必要时新增 ADR。
+4. 若改动涉及架构（新增线程、修改管道阶段、更换协议），同步更新 `docs/architecture/index.md`，必要时新增 ADR。
 5. 提交 PR 后 CI 会跑全发行版矩阵与测试，全绿后等待评审。

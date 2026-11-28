@@ -71,7 +71,7 @@ private:
 
 ## 2. 配置 (`src/addon/config/`)
 
-单层配置，全部通过 fcitx5 `FCITX_CONFIGURATION` 宏定义，由 fcitx5-configtool 可视化编辑。配置按后端分为 5 个子配置块（`fcitx://config/addon/voiceinput/asr/...` 子路径）；另有两个只读运行状态子配置（`model/status/...`）。
+单层配置，全部通过 fcitx5 `FCITX_CONFIGURATION` 宏定义，由 fcitx5-configtool 可视化编辑。配置共 6 个可编辑配置块：1 个全局块 + 5 个后端子配置块（`fcitx://config/addon/voiceinput/asr/...` 子路径：`openai` / `volcengine` / `mistral` / `sherpa_onnx` / `sherpa_offline`）；另有两个只读运行状态子配置（`model/status/online|offline`）。
 
 ```
 src/addon/config/
@@ -82,7 +82,7 @@ src/addon/config/
 
 | 键 | 类型 | 默认值 | 说明 |
 |----|------|--------|------|
-| `ActiveBackend` | Enum | `openai` | ASR 后端（openai / volcengine / mistral / sherpa_onnx / sherpa_offline） |
+| `ActiveBackend` | Enum | `openai` | ASR 后端（`Enum/0=openai`、`1=volcengine`、`2=mistral`、`3=sherpa_onnx`、`4=sherpa_offline`；枚举与子配置路径在 `AsrBackendAnnotation` 中无条件注册，不受 `ENABLE_SHERPA_ONNX` 影响） |
 | `VADThreshold` | Int 0-100 | `20` | VAD 阈值百分比 |
 | `SilenceThresholdMs` | Int | `800` | 静音超时毫秒数 |
 | `StartFrames` | Int 1-10 | `2` | 连续几帧说话触发 onset |
@@ -318,10 +318,10 @@ class AsrEngine {
 | `VolcengineAsrEngine` | volcengine | 火山豆包 WS | 200ms chunk 实时发送，服务端 partial/final 回调；ITN/标点/DDC/二次识别选项 |
 | `MistralAsrEngine` | mistral | Mistral Realtime WS | 16kHz PCM 直推（无需重采样）；`transcription.text.delta` 增量 preedit；周期 flush + 断线重连（保持同一 sessionId）；`TargetStreamingDelayMs` 权衡延迟/准确性 |
 | `SherpaOnnxAsrEngine` | sherpa_onnx | 本地 OnlineRecognizer | 只加载清单固定的流式模型（`online-zipformer`）；`Init` 前逐文件 SHA-256 校验；每 200ms 解码，文本变化即 partial；热词固定 `cjkchar` |
-| `SherpaOfflineAsrEngine` | sherpa_offline | 本地 OfflineRecognizer | 只加载清单固定的非流式模型（`offline-x-asr`）；整段解码一条 final；热词按已校验词表判定 `cjkchar`/`bpe` |
+| `SherpaOfflineAsrEngine` | sherpa_offline | 本地 OfflineRecognizer | 只加载清单固定的非流式模型（`offline-x-asr`）；整段解码一条 final；热词按已校验词表判定 `cjkchar`/`bpe`（X-ASR 派生合法分值 `bpe-vocab.txt` 并逐字拆分/大写化英文） |
 
 - 两个本地引擎的 `Init()`（模型校验 + recognizer 构造）由 `AsrPrepareCoordinator` 在后台线程执行；`ModelIdentity()` 返回已成功加载的清单 id/version，未 `Init`、失败或未编译 sherpa 时为空，状态镜像不会编造版本。
-- 本地模型路径只由 `utils/sherpa_model_resolver.h` 从编译期清单解析，`utils/sherpa_model_verify.h` 按清单 `relativePath` 逐文件比对 SHA-256 与字节数；不接受 `ModelDir`、用户文件路径或目录扫描。错配（在线模型喂离线后端）在调用 sherpa 前即被拒绝。
+- 本地模型路径只由 `utils/sherpa_model_resolver.h` 从编译期清单解析，`utils/sherpa_model_verify.h` 按清单 `relativePath` 逐文件比对 SHA-256 与字节数；不接受 `ModelDir`、用户文件路径或目录扫描。流式/非流式模型错配在调用 sherpa 前即被拒绝。
 - OpenAI `realtime` 与 Mistral 的流式会话在 `StartWorker()` 即建立持久 WS 连接，断线自动重连并保持 sessionId
 - Realtime 的终态判定按服务端确认的 `item_id` 追踪在途 item（`utils/realtime_commit_tracker.h`）：`error` 事件不再造成计数漂移，最终 `completed` 到达即上屏；`error` 事件的内容（message/code）进入日志与错误回调；End 等待以「距最后服务端事件 5s」的空闲超时为上界（见错误处理策略表）
 - 三个流式 WS 后端共用 `src/addon/asr/utils/ws_frame_receiver.h` 的 `WsFrameReceiver` + `ReceiveWsMessage()` 收包：跨 TCP 分片（含 WS `CURLWS_CONT`）的事件消息跨调用保留已收前缀，单条累计超过 16MB 时整条丢弃且在消息边界恢复解析（`Skipped` 不触发重连）

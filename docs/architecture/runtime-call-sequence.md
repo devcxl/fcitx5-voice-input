@@ -284,7 +284,8 @@ OnAsrResult(text)
 | 触发 | 路径 | 行为 |
 |---|---|---|
 | 失焦 `InputContextFocusOut` | `DeactivateContext(true)` | `Pause()`：关取帧门闸 → `results_->Pause()` → VAD 停止 → 分发线程 join → 取消当前会话 → `CancelAllSessions()` → 清空队列；**保留录音流** |
-| 切换输入法 / 输入法组变更 / IC 销毁 | `DeactivateContext(false)` | `Stop()`：`Pause()` 后释放录音流 |
+| 切换输入法 / 输入法组变更 / 关闭 / 退出 | `DeactivateContext(false)` | `Stop()`：`Pause()` 后释放录音流，并 `captureOwnerIc_.unwatch()` 放弃归属 |
+| 原输入框销毁 `InputContextDestroyed`（`PreInputMethod`） | `DeactivateContext(true)` | 清空待提交文本后 `Pause()`：**保流**，不再提交新帧、不再识别 |
 | `setConfig`（后端变化，或当前无引擎且无在途准备） | `ReloadAsrBackend(reason)` | 重新取后端快照；云端同步重建，成功才替换（同后端失败保留旧引擎）；本地按 §3.1 后台准备。仅调整 VAD/LLM 等参数不会重载模型 |
 | `setSubConfig("asr/*")` | — | 保存子配置；仅当该路径对应的后端等于 `ActiveBackend` 时才 `ReloadAsrBackend("sub-config")`，否则只保存不重建 |
 | `setSubConfig("model/online" \| "model/offline")` | `ReloadAsrBackend("model-notification")` | GUI 安装完成后的“模型已变化”通知（不看载荷）；仅当对应后端正活跃时重载，否则忽略 |
