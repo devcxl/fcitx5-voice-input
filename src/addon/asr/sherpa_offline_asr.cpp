@@ -279,21 +279,29 @@ bool SherpaOfflineAsrEngine::Init(const Config& config) {
             if (encoding == HotwordEncoding::CjkChar) {
                 c_cfg.model_config.modeling_unit = "cjkchar";
             } else {
-                c_cfg.model_config.modeling_unit = "bpe";
-                bpeVocab = ResolveSherpaBpeVocab(model.tokens);
-                c_cfg.model_config.bpe_vocab = bpeVocab.c_str();
+                bpeVocab = PrepareSherpaBpeVocab(model.tokens, kTag);
+                if (bpeVocab.empty()) {
+                    // 无法派生合法 bpe_vocab：绝不把空指针或原始 tokens.txt
+                    // 交给 Ssentencepiece，优雅退回 greedy_search。
+                    hotwordsFile.clear();
+                } else {
+                    c_cfg.model_config.modeling_unit = "bpe";
+                    c_cfg.model_config.bpe_vocab = bpeVocab.c_str();
+                }
             }
-            c_cfg.hotwords_file = hotwordsFile.c_str();
-            c_cfg.hotwords_score =
-                config.hotwordsScore > 0 ? config.hotwordsScore : 2.0f;
-            c_cfg.decoding_method = "modified_beam_search";
-            FCITX_INFO() << "[" << kTag << "] Hotwords enabled: " << hotwordsFile
-                         << " encoding="
-                         << (encoding == HotwordEncoding::CjkChar ? "cjkchar"
-                             : encoding == HotwordEncoding::BpePrefixed
-                                 ? "bpe(per-char)"
-                                 : "bpe")
-                         << " score=" << c_cfg.hotwords_score;
+            if (!hotwordsFile.empty()) {
+                c_cfg.hotwords_file = hotwordsFile.c_str();
+                c_cfg.hotwords_score =
+                    config.hotwordsScore > 0 ? config.hotwordsScore : 2.0f;
+                c_cfg.decoding_method = "modified_beam_search";
+                FCITX_INFO() << "[" << kTag << "] Hotwords enabled: " << hotwordsFile
+                             << " encoding="
+                             << (encoding == HotwordEncoding::CjkChar ? "cjkchar"
+                                 : encoding == HotwordEncoding::BpePrefixed
+                                     ? "bpe(per-char)"
+                                     : "bpe")
+                             << " score=" << c_cfg.hotwords_score;
+            }
         }
     }
 

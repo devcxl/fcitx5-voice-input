@@ -5,7 +5,9 @@
 #include <fstream>
 #include <initializer_list>
 #include <iostream>
+#include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -133,8 +135,9 @@ void TestHotwordEncodingDetection() {
 
 void TestHotwordNormalization() {
     TempDir tmp;
+    EnvGuard guard({"XDG_CACHE_HOME"});
     const fs::path hotwords = tmp.path / "hotwords.txt";
-    WriteBytes(hotwords, "编程\nFRONT\n深度学习 :3.5\n\n  \n");
+    WriteBytes(hotwords, "编程\nFRONT\nOpenAI :2.5\n深度学习 :3.5\n\n  \n");
     const fs::path cache = tmp.path / "cache";
     ::setenv("XDG_CACHE_HOME", cache.c_str(), 1);
 
@@ -146,14 +149,13 @@ void TestHotwordNormalization() {
     std::ifstream in(prepared);
     const std::string content((std::istreambuf_iterator<char>(in)),
                               std::istreambuf_iterator<char>());
-    Check(content == "编 程\nFRONT\n深 度 学 习 :3.5\n",
-          "normalize: Han chars should be split, score kept: got \"" +
+    Check(content == "编 程\nFRONT\nOPENAI :2.5\n深 度 学 习 :3.5\n",
+          "normalize: Han chars split, ASCII uppercased, score kept: got \"" +
               content + "\"");
     Check(fcitx::PrepareSherpaHotwordsFile(
               hotwords.string(), fcitx::HotwordEncoding::CjkChar, "test") ==
               hotwords.string(),
           "normalize: cjkchar encoding should keep the original file");
-    ::unsetenv("XDG_CACHE_HOME");
 }
 
 void TestUnreadableHotwordsDegrade() {
@@ -237,15 +239,65 @@ void TestEmptyHotwordsDegrade() {
           "empty: missing file must be dropped before sherpa sees it");
 }
 
-void TestBpeVocabResolution() {
+void TestBpeVocabPreparation() {
     TempDir tmp;
+    EnvGuard guard({"XDG_CACHE_HOME", "HOME"});
+    const fs::path cache = tmp.path / "cache";
+    ::setenv("XDG_CACHE_HOME", cache.c_str(), 1);
+
     const fs::path tokens = tmp.path / "tokens.txt";
-    WriteBytes(tokens, "x");
-    Check(fcitx::ResolveSherpaBpeVocab(tokens.string()) == tokens.string(),
-          "vocab: use the model's tokens.txt");
-    WriteBytes(tmp.path / "bpe.vocab", "x");
-    Check(fcitx::ResolveSherpaBpeVocab(tokens.string()) == tokens.string(),
-          "vocab: ignore an unverified bpe.vocab");
+    WriteBytes(tokens,
+               "<blk> 0\n"
+               "<sos/eos> 1\n"
+               "▁会 33\n"
+               "▁话 80\n"
+               "<0x00> 200\n"
+               "<unk> 4002\n"
+               "▁OPEN 4390\n"
+               "▁ 4997\n");
+    // 目录内未校验的 bpe.vocab 必须被忽略。
+    WriteBytes(tmp.path / "bpe.vocab", "untrusted 1\n");
+
+    const std::string vocabPath =
+        fcitx::PrepareSherpaBpeVocab(tokens.string(), "test");
+    Check(vocabPath == (cache / "fcitx5/voice-input/bpe-vocab.txt").string(),
+          "vocab: derived bpe-vocab should land in cache dir, not model dir");
+
+    std::ifstream in(vocabPath);
+    std::map<std::string, double> scores;
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream iss(line);
+        std::string tok;
+        double sc = 0.0;
+        Check(static_cast<bool>(iss >> tok >> sc),
+              "vocab: every derived line must have token and float score");
+        scores[tok] = sc;
+    }
+
+    Check(scores.size() == 8, "vocab: all 8 entries should be preserved");
+    // 核心回归：单 "▁" 必须是负分且远低于 "▁会"，绝不能让 Ssentencepiece
+    // 把 "▁会" 切碎成 "▁" + 三个 "<unk>"。
+    Check(scores["▁"] < 0.0, "vocab: bare ▁ must have negative score");
+    Check(scores["<unk>"] < 0.0, "vocab: <unk> must have negative score");
+    Check(scores["<0x00>"] < 0.0, "vocab: byte fallback must have negative score");
+    Check(scores["▁会"] > 0.0, "vocab: ▁会 must have positive score");
+    Check(scores["▁会"] > scores["▁"],
+          "vocab: ▁会 must strictly outscore bare ▁");
+    Check(scores["▁会"] > scores["▁话"],
+          "vocab: same-length higher-frequency token (smaller id) outscores");
+    Check(scores["▁OPEN"] > scores["▁会"],
+          "vocab: longer BPE token must outscore shorter token");
+
+    // 异常/损坏/缺失的 tokens.txt 必须返回空串让调用方退回 greedy_search。
+    const fs::path broken = tmp.path / "broken-tokens.txt";
+    WriteBytes(broken, "only_one_column\n");
+    Check(fcitx::PrepareSherpaBpeVocab(broken.string(), "test").empty(),
+          "vocab: malformed tokens.txt must be rejected");
+    Check(fcitx::PrepareSherpaBpeVocab((tmp.path / "missing.txt").string(),
+                                       "test")
+              .empty(),
+          "vocab: missing tokens.txt must be rejected");
 }
 
 } // namespace
@@ -257,7 +309,7 @@ int main() {
     TestHotwordNormalization();
     TestUnreadableHotwordsDegrade();
     TestEmptyHotwordsDegrade();
-    TestBpeVocabResolution();
+    TestBpeVocabPreparation();
 
     if (failures == 0) {
         if (skipped) {

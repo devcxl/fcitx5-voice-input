@@ -29,8 +29,8 @@
   - `tokens` = tokens.txt。
   - `modeling_unit` 与 `bpe_vocab`：
     - 无热词时保持默认 `modeling_unit="cjkchar"`、`bpe_vocab` 留空、`decoding_method="greedy_search"`。
-    - 启用热词时按已校验的 `tokens.txt` 形态决定编码：裸汉字词表用 `cjkchar`（`bpe_vocab` 留空）；X-ASR 这类只有 `▁汉字` 的词表用 `bpe`，把热词逐字拆开（见 `sherpa_paths.cpp`），并把 `bpe_vocab` 指向已校验的 `tokens.txt`（`ResolveSherpaBpeVocab`），避免第二个汉字起被编码成 `<unk>`。
-    - **严禁**把 `bpe.model`（sentencepiece 二进制 proto）传给 `bpe_vocab`：`Ssentencepiece::LoadVocab` 期望文本词表，传二进制 proto 会解析失败并 `exit(-1)` 终止宿主进程；同时也绝不加载目录中未纳入清单校验的 `bpe.vocab`。
+    - 启用热词时按已校验的 `tokens.txt` 形态决定编码：裸汉字词表用 `cjkchar`（`bpe_vocab` 留空）；X-ASR 这类只有 `▁汉字` 的词表用 `bpe`，把热词逐字拆开并大写化英文（见 `sherpa_paths.cpp`），并由已校验的 `tokens.txt` 在用户缓存目录派生带合法分值的 `bpe-vocab.txt`（`PrepareSherpaBpeVocab`：给单 `▁` 及特殊符号赋负分，防止 `tokens.txt` 中 `▁` 的正整数 ID `4997` 在 `Ssentencepiece` DP 中截胡 `▁汉字` 导致全部退化为 `<unk>`）。
+    - **严禁**把 `bpe.model`（sentencepiece 二进制 proto）或原始 `tokens.txt` 直接传给 `bpe_vocab`；同时也绝不加载目录中未纳入清单校验的 `bpe.vocab`。派生失败时优雅退回 `greedy_search`。
   - `num_threads`/`provider="cpu"` 沿用现有配置。
   - `decoding_method`：无热词 `greedy_search`，有热词 `modified_beam_search`。
   - `enable_endpoint` 概念不存在于非流式；断句仍由 Pipeline VAD 主导。

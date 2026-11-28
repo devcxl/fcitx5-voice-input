@@ -221,8 +221,8 @@ X-ASR 为非流式模型，整段解码才有结果；断句完全由 VAD 负责
 
 - 模型只来自清单固定的版本目录（`$XDG_DATA_HOME/fcitx5/voice-input/models/<id>/<version>`），`Init` 前逐文件 SHA-256 + 字节数校验；不接受 `ModelDir`、用户文件路径或目录扫描。在线/离线模型错配在调用 sherpa 前即被拒绝。
 - 热词来源：`HotwordsFile` 非空时只接受该文件（不可读则告警并关闭热词，不回退默认位置）；为空时依次探测 `$XDG_DATA_HOME/fcitx5/voice-input/hotwords.txt` 与 `~/.config/fcitx5/hotwords.txt`。
-- 流式模型固定 `modeling_unit=cjkchar`，热词原样使用；离线模型按已校验的 `tokens.txt` 判定编码：词表含裸汉字时用 `cjkchar`，只有 `▁汉字`（X-ASR）时用 `bpe`，并把连续汉字逐字拆词后写入 `$XDG_CACHE_HOME/fcitx5/voice-input/hotwords-bpe.txt`。
-- `bpe_vocab` 同样只使用校验过的 `tokens.txt`，不加载目录里未纳入清单的 `bpe.vocab`；热词文件缺失或生成失败时自动退回 `greedy_search`。
+- 流式模型固定 `modeling_unit=cjkchar`，热词原样使用；非流式模型按已校验的 `tokens.txt` 判定编码：词表含裸汉字时用 `cjkchar`，只有 `▁汉字`（X-ASR）时用 `bpe`，把连续汉字逐字拆词并大写化英文后写入 `$XDG_CACHE_HOME/fcitx5/voice-input/hotwords-bpe.txt`。
+- `bpe_vocab` 由已校验的 `tokens.txt` 重写合法分值后派生至 `$XDG_CACHE_HOME/fcitx5/voice-input/bpe-vocab.txt`（不加载目录里未纳入清单的 `bpe.vocab`）；热词文件缺失或词表派生失败时自动退回 `greedy_search`。
 
 ---
 

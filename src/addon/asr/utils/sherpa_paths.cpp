@@ -1,10 +1,15 @@
 #include "sherpa_paths.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <vector>
 
 #include <fcitx-utils/log.h>
@@ -164,7 +169,13 @@ std::string NormalizeHotwordLine(const std::string& line) {
             flushAscii();
             words.emplace_back(body.substr(i, len));
         } else {
-            asciiRun.append(body.substr(i, len));
+            // X-ASR 英文词表全为大写（如 ▁OPEN、▁FRONT），ASCII 小写转大写
+            // 以便中英混合热词（如 OpenAI）能被 BPE 编码命中而非退化为 <unk>。
+            if (len == 1 && b >= 'a' && b <= 'z') {
+                asciiRun.push_back(static_cast<char>(b - 'a' + 'A'));
+            } else {
+                asciiRun.append(body.substr(i, len));
+            }
         }
         i += len;
     }
@@ -190,6 +201,68 @@ std::string UserCacheDir() {
         return std::string(home) + "/.cache";
     }
     return {};
+}
+
+/// 原子写入用户缓存目录内的派生文件（0600 权限，独立临时文件名防并发覆盖）。
+std::string WriteCacheFileAtomic(const std::string& filename,
+                                 const std::string& content,
+                                 const char* logTag) {
+    const std::string cacheDir = UserCacheDir();
+    if (cacheDir.empty()) {
+        FCITX_WARN() << "[" << logTag << "] 无法确定缓存目录";
+        return {};
+    }
+
+    std::error_code ec;
+    const fsys::path dir = fsys::path(cacheDir) / "fcitx5/voice-input";
+    fsys::create_directories(dir, ec);
+    if (ec) {
+        FCITX_WARN() << "[" << logTag << "] 无法创建缓存目录 " << dir.string()
+                     << ": " << ec.message();
+        return {};
+    }
+
+    static std::atomic<uint64_t> seq{0};
+    const uint64_t id = seq.fetch_add(1, std::memory_order_relaxed);
+    const fsys::path target = dir / filename;
+    const fsys::path temp = dir / (filename + ".tmp." +
+                                   std::to_string(::getpid()) + "." +
+                                   std::to_string(id));
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            FCITX_WARN() << "[" << logTag << "] 无法写入 " << temp.string();
+            return {};
+        }
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        if (!out) {
+            FCITX_WARN() << "[" << logTag << "] 写入缓存文件失败: " << temp.string();
+            fsys::remove(temp, ec);
+            return {};
+        }
+    }
+    ::chmod(temp.c_str(), S_IRUSR | S_IWUSR);
+    fsys::rename(temp, target, ec);
+    if (ec) {
+        fsys::remove(temp, ec);
+        FCITX_WARN() << "[" << logTag << "] 无法发布缓存文件 " << target.string()
+                     << ": " << ec.message();
+        return {};
+    }
+    ::chmod(target.c_str(), S_IRUSR | S_IWUSR);
+    return target.string();
+}
+
+bool IsByteFallbackToken(const std::string& token) {
+    return token.size() == 6 && token.compare(0, 3, "<0x") == 0 &&
+           token.back() == '>';
+}
+
+bool IsPenaltySpecialToken(const std::string& token) {
+    // 单字符 "▁" 必须给负分：否则在 Ssentencepiece 的 DP 里，
+    // 它会把 "▁汉字" 拆成 "▁" + 三个 "<unk>"。
+    return token == "<blk>" || token == "<sos/eos>" || token == "<unk>" ||
+           token == "\xE2\x96\x81" || token == "#0" || token == "#1";
 }
 
 } // namespace
@@ -218,10 +291,66 @@ HotwordEncoding DetectHotwordEncoding(const std::string& tokensPath) {
     return HotwordEncoding::Bpe;
 }
 
-std::string ResolveSherpaBpeVocab(const std::string& tokensPath) {
-    // 仅使用经过模型清单校验的词表，不加载目录中未经校验的 bpe.vocab。
-    // tokens.txt 的 "token id" 会被当作 score 读取；逐字/整词切分仍然可用。
-    return tokensPath;
+std::string PrepareSherpaBpeVocab(const std::string& tokensPath,
+                                  const char* logTag) {
+    if (!IsFile(tokensPath)) {
+        FCITX_WARN() << "[" << logTag << "] 词表文件不存在，无法生成 bpe_vocab: "
+                     << tokensPath;
+        return {};
+    }
+
+    std::ifstream in(tokensPath);
+    if (!in) {
+        FCITX_WARN() << "[" << logTag << "] 无法读取词表文件: " << tokensPath;
+        return {};
+    }
+
+    // 使用 classic locale 固定小数点为 '.'，避免受系统区域设置（如逗号小数点）影响。
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::fixed << std::setprecision(4);
+
+    size_t entries = 0;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find_first_not_of(" \t\r\n") == std::string::npos) continue;
+        std::istringstream iss(line);
+        std::string token;
+        int64_t id = 0;
+        if (!(iss >> token >> id)) {
+            FCITX_WARN() << "[" << logTag << "] 词表格式无效，已关闭热词: "
+                         << tokensPath;
+            return {};
+        }
+
+        double score = 0.0;
+        if (IsPenaltySpecialToken(token)) {
+            score = -1000.0;
+        } else if (IsByteFallbackToken(token)) {
+            score = -500.0;
+        } else {
+            // 偏好最长匹配与最少切分（每切一段扣 10 分），同长度高频（小 ID）优先；
+            // 分值恒正（单字节 >= 90），绝不退化为 Ssentencepiece 的 0 分未匹配路径。
+            score = static_cast<double>(token.size()) * 100.0 - 10.0 -
+                    static_cast<double>(id) * 0.0001;
+        }
+        out << token << ' ' << score << '\n';
+        ++entries;
+    }
+
+    if (entries == 0) {
+        FCITX_WARN() << "[" << logTag << "] 词表文件为空，已关闭热词: "
+                     << tokensPath;
+        return {};
+    }
+
+    const std::string path =
+        WriteCacheFileAtomic("bpe-vocab.txt", out.str(), logTag);
+    if (path.empty()) return {};
+
+    FCITX_INFO() << "[" << logTag << "] 已从 tokens.txt 派生 bpe_vocab: " << path
+                 << " entries=" << entries;
+    return path;
 }
 
 std::string PrepareSherpaHotwordsFile(const std::string& hotwordsPath,
@@ -278,48 +407,13 @@ std::string PrepareSherpaHotwordsFile(const std::string& hotwordsPath,
         return {};
     }
 
-    const std::string cacheDir = UserCacheDir();
-    if (cacheDir.empty()) {
-        FCITX_WARN() << "[" << logTag << "] 无法确定缓存目录，已关闭热词";
-        return {};
-    }
+    const std::string path =
+        WriteCacheFileAtomic("hotwords-bpe.txt", normalized, logTag);
+    if (path.empty()) return {};
 
-    std::error_code ec;
-    const fsys::path dir = fsys::path(cacheDir) / "fcitx5/voice-input";
-    fsys::create_directories(dir, ec);
-    if (ec) {
-        FCITX_WARN() << "[" << logTag << "] 无法创建缓存目录 " << dir.string()
-                     << ": " << ec.message();
-        return {};
-    }
-
-    const fsys::path target = dir / "hotwords-bpe.txt";
-    const fsys::path temp = dir / "hotwords-bpe.txt.tmp";
-    {
-        std::ofstream out(temp, std::ios::trunc);
-        if (!out) {
-            FCITX_WARN() << "[" << logTag << "] 无法写入 " << temp.string();
-            return {};
-        }
-        out << normalized;
-        if (!out) {
-            FCITX_WARN() << "[" << logTag << "] 写入热词文件失败: " << temp.string();
-            return {};
-        }
-    }
-    ::chmod(temp.c_str(), S_IRUSR | S_IWUSR);
-    fsys::rename(temp, target, ec);
-    if (ec) {
-        fsys::remove(temp, ec);
-        FCITX_WARN() << "[" << logTag << "] 无法生成热词文件 " << target.string()
-                     << ": " << ec.message();
-        return {};
-    }
-    ::chmod(target.c_str(), S_IRUSR | S_IWUSR);
-
-    FCITX_INFO() << "[" << logTag << "] 热词按汉字逐字拆分: " << target.string()
+    FCITX_INFO() << "[" << logTag << "] 热词按汉字逐字拆分: " << path
                  << " lines=" << lines;
-    return target.string();
+    return path;
 }
 
 } // namespace fcitx

@@ -28,8 +28,15 @@ enum class HotwordEncoding {
 /// 扫描 tokens.txt 判定热词编码方式；无法判定时按 Bpe 处理。
 HotwordEncoding DetectHotwordEncoding(const std::string& tokensPath);
 
-/// bpe 建模单元只使用模型的 tokens.txt，忽略未验证的额外词表。
-std::string ResolveSherpaBpeVocab(const std::string& tokensPath);
+/// 从已校验的 tokens.txt 派生供 Ssentencepiece 使用的 bpe_vocab 文件。
+///
+/// 不能直接把 tokens.txt 传给 bpe_vocab：tokens.txt 第二列是正整数 token ID，
+/// 在 X-ASR 中单字符 "▁" 的 ID (4997) 大于全部 4000 个 "▁汉字" (2..4001)，
+/// Ssentencepiece 的最大分 DP 会永远选 "▁" + 三个 "<unk>"，导致中文热词
+/// 全部编码失败。本函数从已校验的 tokens.txt 重写合法分值并原子写入缓存目录，
+/// 仍绝不加载模型目录中未纳入清单校验的 bpe.vocab。失败返回空串，调用方应关闭热词。
+std::string PrepareSherpaBpeVocab(const std::string& tokensPath,
+                                  const char* logTag);
 
 /// 按编码方式准备热词文件。
 ///
