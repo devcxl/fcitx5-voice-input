@@ -20,10 +20,10 @@ set(SHERPA_ONNX_ROOT "" CACHE PATH "Path to a sherpa-onnx installation")
 # ─── Dependencies ─────────────────────────────────────────────────────────────
 find_package(PkgConfig REQUIRED)
 
-# Fcitx5 core — try "fcitx5" (Arch) then "Fcitx5Core" (Ubuntu/Debian)
-pkg_check_modules(FCITX5 QUIET fcitx5)
+# Fcitx5 core — 最低版本 5.0.21（对齐 Debian 12 CI 下界与 voiceinput.conf.in）
+pkg_check_modules(FCITX5 QUIET "fcitx5>=5.0.21")
 if(NOT FCITX5_FOUND)
-    pkg_check_modules(FCITX5 REQUIRED Fcitx5Core)
+    pkg_check_modules(FCITX5 REQUIRED "Fcitx5Core>=5.0.21")
 endif()
 
 # Determine fcitx5 addon directory (handles multiarch like Ubuntu's lib/x86_64-linux-gnu)
