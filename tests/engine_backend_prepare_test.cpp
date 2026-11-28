@@ -12,7 +12,6 @@
 #include <thread>
 
 #include <fcitx-utils/event.h>
-#include <fcitx-utils/eventloopinterface.h>
 
 #include "engine_asr_prepare.h"
 
