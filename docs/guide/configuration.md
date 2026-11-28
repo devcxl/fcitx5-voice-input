@@ -7,6 +7,8 @@ fcitx5-voice-input 支持通过图形化工具（`fcitx5-configtool`）或直接
 - [OpenAI 兼容后端](/guide/providers/openai)——OpenAI、Groq、硅基流动、阿里云百炼、小米 MiMo
 - [火山引擎豆包后端](/guide/providers/volcengine)
 - [Mistral Realtime 后端](/guide/providers/mistral)
+- [Sherpa-ONNX 本地流式后端](/guide/providers/sherpa-onnx)——边说边识别，全部推理在本机完成，断网可用
+- [Sherpa-ONNX X-ASR 本地非流式后端](/guide/providers/sherpa-offline)——静音后整段本地解码，断网可用
 
 ---
 
