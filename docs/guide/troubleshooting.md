@@ -22,6 +22,12 @@
    ```
 3. **检查取消勾选“仅显示当前语言”**：
    在 `fcitx5-configtool` 的输入法配置页中，取消勾选底部 “仅显示当前语言” 选项，再搜索 “Voice Input”。
+4. **检查共享库依赖是否缺失（特别是 Ubuntu 24.04 / Debian 12 的 `libonnxruntime.so.1`）**：
+   如果插件已装在正确目录但 Fcitx5 仍无法加载，请检查动态库解析：
+   ```bash
+   ldd /usr/lib/*/fcitx5/voice-input-addon.so 2>/dev/null || ldd /usr/lib/fcitx5/voice-input-addon.so
+   ```
+   若输出中 `libonnxruntime.so.1 => not found`（常见于官方仓库不含 onnxruntime 的 Ubuntu 24.04 / Debian 12），请按 [安装指南](/guide/installation#_1-ubuntu-debian-deb) 安装 ONNX Runtime 运行时并执行 `sudo ldconfig`，随后重启 Fcitx5。
 
 ---
 
