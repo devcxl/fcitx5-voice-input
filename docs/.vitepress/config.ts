@@ -27,7 +27,7 @@ export default withMermaid(
     },
     description: 'Fcitx5 语音输入插件 —— 用户指南、后端配置、架构与开发文档',
     themeConfig: {
-      logo: 'https://raw.githubusercontent.com/devcxl/fcitx5-voice-input/main/data/fcitx_voiceinput.svg',
+      logo: 'https://raw.githubusercontent.com/devcxl/fcitx5-voice-input/main/data/icons/fcitx_voiceinput.svg',
       nav: [
         { text: '首页', link: '/' },
         { text: '用户指南', link: '/guide/getting-started' },
@@ -52,6 +52,8 @@ export default withMermaid(
                 { text: 'OpenAI 兼容（含 DashScope / MiMo / Groq / 硅基流动）', link: '/guide/providers/openai' },
                 { text: '火山引擎豆包', link: '/guide/providers/volcengine' },
                 { text: 'Mistral Realtime', link: '/guide/providers/mistral' },
+                { text: 'Sherpa-ONNX 本地流式', link: '/guide/providers/sherpa-onnx' },
+                { text: 'Sherpa-ONNX X-ASR 本地非流式', link: '/guide/providers/sherpa-offline' },
               ],
             },
             { text: '常见问题 (FAQ)', link: '/guide/troubleshooting' },

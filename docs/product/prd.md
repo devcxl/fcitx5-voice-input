@@ -11,7 +11,7 @@ change_type: feature
 ## 产品定位与价值
 
 - **免按即说语音输入**：切换输入法即启动；说话自动分段，静音自动提交，无需 Push-to-Talk。
-- **多后端 ASR 可插拔**：默认 OpenAI 兼容 API（whisper-1），另支持火山引擎豆包、Mistral Realtime、OpenAI Realtime 三种 WebSocket 流式后端。
+- **多后端 ASR 可插拔**：默认 OpenAI 兼容 API（whisper-1），另支持火山引擎豆包、Mistral Realtime、OpenAI Realtime 三种 WebSocket 流式后端，以及 sherpa-onnx 本地流式（`sherpa_onnx`）与 X-ASR 本地非流式（`sherpa_offline`）两种本地后端（语音不出本机、断网可用，内置受控模型管理与本地热词提权）。
 - **LLM 智能后处理**：可将转写文本送入大语言模型做同音错字修正、排版与标点润色。
 - **发行版全量打包**：DEB/RPM 由 CI 构建，Arch 经 [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)（外部维护）覆盖主流桌面发行版。
 
@@ -33,13 +33,16 @@ change_type: feature
 1. **音频捕获**：PulseAudio 优先、PipeWire 直连回退的双后端；16kHz/mono/int16/512 samples(32ms) 统一音频格式；运行期 `dlopen` 延迟加载音频库（无链接期依赖）。
 2. **VAD 自动分段**：Silero ONNX 唯一后端，Idle/Speaking 状态机，pre-roll 预卷、静音判停、最短/最长语音限幅。
 3. **ASR 抽象与会话管理**：AsrEngine/AsrSession 工厂抽象，会话容量控制（最多 3 活跃）、SessionReaper 防僵尸线程、generation 过滤。
-4. **ASR 后端**：
+4. **ASR 后端**（`ActiveBackend` 五选一）：
    - OpenAI 兼容（默认）：whisper 音频上传 / chat 多模态 / realtime 流式，三种 apiMode；
    - 火山引擎豆包：WebSocket 流式，支持 ITN、标点、语义顺滑(DDC)、二次识别(nonstream)；
-   - Mistral Realtime：16kHz PCM WebSocket 流式。
+   - Mistral Realtime：16kHz PCM WebSocket 流式；
+   - `sherpa_onnx`（本地流式）：sherpa-onnx OnlineRecognizer，边说边出增量，断网可用；
+   - `sherpa_offline`（X-ASR 本地非流式）：sherpa-onnx OfflineRecognizer 整句解码，静音分段后一次性出全文，断网可用；
+   - 本地受控模型管理与本地热词：模型不随包分发，在 `fcitx5-configtool` 配置页内通过独立一次性进程 `voice-input-model-installer` 下载或导入官方归档、校验 SHA-256 并子进程试加载后原子发布；支持热词文件（`HotwordsFile`/`HotwordsScore`）与 CPU 推理线程数配置，加载在后台异步完成。
 5. **LLM 后处理**：非流式/流式两类，停顿文本修正后上屏，generation 取消。
 6. **结果汇聚与保序**：多会话并发结果按 utteranceId 保序汇聚，过滤过期 generation。
-7. **Fcitx5 集成 UI**：输入法切换激活/停用、候选栏 preedit 增量预览、状态栏提示（就绪/录音中/修正中/失败）、失焦保流但暂停识别、配置热更新。
+7. **Fcitx5 集成 UI**：输入法切换激活/停用、候选栏 preedit 增量预览、状态栏提示（就绪/录音中/修正中/本地模型加载中/失败）、失焦保流但暂停识别、配置热更新。
 8. **安全与隐私**：配置文件 0600 权限、非 TLS 端点明文凭据告警、日志仅记录长度不记录文本内容。
 9. **打包分发**：CMake/CPack 生成 DEB/RPM，6 发行版 CI 矩阵；Arch 由外部维护的 [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)分发；依赖运行期 dlopen 降低升级耦合。
 
@@ -47,10 +50,9 @@ change_type: feature
 
 以下能力当前未实现，明确排除于本产品基线（未来可另行评估）：
 
-- 本地/离线 ASR（Sherpa-ONNX 本地推理）
 - Command 命令引擎（语音触发系统命令/快捷键）
 - 场景系统（按应用窗口差异化配置）
-- 热词/自定义词库优化
+- 云端热词与领域词表增强（本地 sherpa 后端已支持热词文件）
 - VAD 多模型支持（仅 Silero ONNX）
 - 手动 Push-to-Talk 交互模式（本产品为免按即说设计）
 
@@ -142,7 +144,7 @@ change_type: feature
 
 # Dependencies and Constraints
 
-- **构建依赖**：fcitx5（≥5.1.19）、jsoncpp、libcurl（≥7.86.0，WS 要求）、zlib、onnxruntime（Silero VAD）、pipewire-0.3/libpulse-simple 至少其一。
+- **构建依赖**：fcitx5（≥5.1.19）开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`）、gettext（`msgfmt`，必需）、jsoncpp、libcurl（≥7.86.0，WS 要求）、zlib、OpenSSL（Crypto，本地模型校验）、onnxruntime（Silero VAD）、`libpulse-simple`（必需采集基线）；PipeWire（`pipewire-0.3`）可选，仅作直连回退。本地 ASR 由 `third_party/sherpa-onnx` 子模块内嵌编译（`ENABLE_SHERPA_ONNX`，默认 `ON`），也可通过 `SHERPA_ONNX_ROOT` 指向系统库；模型安装器另需 `libarchive`，Qt 模型管理界面（`ENABLE_MODEL_MANAGER_GUI`，默认 `ON`）另需 Qt5/Qt6 Widgets+DBus 与对应版本 Fcitx5 Qt WidgetsAddons。
 - **运行时依赖（dlopen）**：libpulse-simple / libpipewire 运行期按候选 soname 加载，库缺失时优雅降级。
 - **Silero VAD 模型**：`silero_vad.onnx` 需随包分发至 `VOICE_INPUT_MODEL_DIR`，模型缺失时管道启动失败并回滚捕获。
 - **Fcitx5 集成**：addon 为 `OnDemand=True` 共享库，必须保持主线程渲染/事件处理不被阻塞。
@@ -160,4 +162,4 @@ change_type: feature
 
 # Open Questions
 
-- N/A — 本 PRD 为现状还原，不引入新决策；roadmap 能力（本地 ASR/Command/场景/热词）已在 Out of Scope 中显式标注，待未来单独立项评估。
+- N/A — 本 PRD 为现状还原，不引入新决策；roadmap 中尚未实现的 Command 引擎与场景系统已在 Out of Scope 中显式标注，云端热词与领域词表增强待未来单独立项评估。

@@ -20,16 +20,17 @@
 
 </div>
 
-**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API、火山引擎豆包流式语音或 Mistral Realtime 流式实时转录进行识别。
+**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或完全本地的 sherpa-onnx 后端（流式 / X-ASR 非流式）进行识别。
 
 ## 功能
 
-- 中文语音输入（OpenAI Whisper API / 兼容服务、火山引擎豆包流式语音，或 Mistral Realtime 流式实时转录）
+- 中文语音输入（OpenAI Whisper API / 兼容服务、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或本地 sherpa-onnx 流式 / X-ASR 非流式识别）
 - Silero ONNX VAD 自动分段录音（无需手动按键控制开始结束）
-- 说话过程中实时显示识别中间结果（火山引擎 / Mistral Realtime / OpenAI Realtime 后端支持）
+- 说话过程中实时显示识别中间结果（火山引擎 / Mistral Realtime / OpenAI Realtime / 本地 sherpa-onnx 流式后端支持）
+- 完全本地离线识别：选择 sherpa-onnx 后端时语音不出本机、断网可用，内置配置页受控模型管理与本地热词提权
 - 队列管道架构：音频采集 → VAD 分段 → ASR 识别 → EventDispatcher 上屏
 - 通过 `fcitx5-configtool` 图形化配置
-- 窗口快速切换自动延迟停止，防止误停
+- 切窗即暂停识别、保留录音流：失焦立即停止识别并丢弃新采样，回焦复用同一条流继续输入，不会重启流水线
 
 <p align="center">
   <img width="720" alt="演示" src="https://github.com/user-attachments/assets/48164962-deba-4328-bf26-70cd258f86a6" />
@@ -170,7 +171,7 @@ makepkg -si
 | `ApiKey` | API Key | **（必填）** |
 | `Model` | 模型名 | `voxtral-mini-transcribe-realtime-2602` |
 | `CommitIntervalMs` | 周期性提交间隔 (ms)，长句无停顿也能持续出增量 | `5000` |
-| `TargetStreamingDelayMs` | 目标流式延迟 (ms, 0-1000)，越大延迟越低但增量更激进 | `0` |
+| `TargetStreamingDelayMs` | 目标流式延迟 (ms, 0-1000)：数值越大等待的上下文越多，文本更晚但更准确；越小出字更快但更不准确 | `0` |
 
 该后端通过 WebSocket 使用 [Mistral Realtime 转录 API](https://docs.mistral.ai/capabilities/transcription/)。音频以 16kHz PCM 直推（无需重采样）。`transcription.text.delta` 增量事件实时刷入 preedit，`transcription.done` 在说话结束时提交最终结果。断线自动重连并保持同一会话。
 
@@ -178,32 +179,44 @@ makepkg -si
 
 1. 切换到 **Voice Input** 输入法
 2. 开始说话，VAD 自动检测人声并录音
-3. 使用**火山引擎 / Mistral Realtime / OpenAI Realtime** 后端时，说话过程中会实时显示识别中间结果
+3. 使用**火山引擎 / Mistral Realtime / OpenAI Realtime / Sherpa-ONNX 本地流式**后端时，说话过程中会实时显示识别中间结果
 4. 停止说话（默认 800ms 静音超时），最终识别结果自动上屏
 5. 保持语音输入模式，继续说话可连续识别
 
-切换窗口时插件会自动延迟 200ms 停止，快速切回会取消停止，避免不必要的重启。
+切换窗口时插件会立即暂停识别：丢弃新采样并取消在途会话，但录音流保持打开。切回 Voice Input 后复用同一条流继续识别；只有显式切换到其他输入法、更改输入法组、关闭语音输入或退出 Fcitx5 时才释放录音流。
 
 ## 编译构建
 
 ### 依赖
 
-- `fcitx5` — 输入法框架
-- `libpulse-simple` — PulseAudio 音频捕获（优先）
-- `libpipewire-0.3` — PipeWire 音频捕获（fallback）
+**必需：**
+
+- `fcitx5` 开发包 — 输入法框架（Debian/Ubuntu 为 `libfcitx5core-dev`，Fedora/openSUSE 为 `fcitx5-devel`，Arch 为 `fcitx5`；pkg-config 名 `fcitx5` / `Fcitx5Core`）
+- `libpulse-simple` — PulseAudio 音频捕获：必需编译依赖，也是首选采集后端
 - `jsoncpp` — JSON 解析
 - `libcurl` — HTTP/WebSocket 客户端（>= 7.86.0，ASR 必需）
 - `zlib` — Gzip 压缩（火山引擎后端必需）
+- `openssl`（Crypto）— 受控本地模型 SHA-256 校验
 - `onnxruntime` — Silero VAD ONNX Runtime
+- `gettext` — 提供 `msgfmt`，编译 `po/` 翻译（配置阶段硬性要求）
+- `cmake` >= 3.20、C++20 编译器、`pkg-config`、`git`
 
-> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire jsoncpp curl onnxruntime-cpu zlib`
+**可选：**
+
+- `libpipewire-0.3` — PipeWire 直连采集，仅在 PulseAudio 不可用时作为回退。未安装其开发包时，只是不编入 PipeWire 后端
+- `sherpa-onnx` + `libarchive` — 本地 ASR（默认开启，由 `third_party/sherpa-onnx` 子模块内嵌编译）与受控模型安装器（`voice-input-model-installer`）；`-DENABLE_SHERPA_ONNX=OFF` 时两个本地后端编译为 stub
+- `Qt5` / `Qt6`（`Widgets`、`DBus`）+ `Fcitx5Qt5/6WidgetsAddons` — `fcitx5-configtool` 内的本地模型管理页插件（`ENABLE_MODEL_MANAGER_GUI=ON` 默认开启，可传 `OFF` 关闭）
+
+> **Arch Linux:** `sudo pacman -S base-devel cmake git gettext fcitx5 fcitx5-qt qt6-base pulseaudio pipewire jsoncpp curl openssl libarchive onnxruntime-cpu zlib`
 >
-> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libjsoncpp-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
+> **Debian/Ubuntu:** `sudo apt install build-essential cmake git pkg-config gettext fcitx5 libfcitx5core-dev libpulse-dev libpipewire-0.3-dev libjsoncpp-dev libcurl4-openssl-dev libssl-dev libarchive-dev libonnxruntime-dev zlib1g-dev qt6-base-dev libfcitx5-qt6-dev`（Ubuntu 24.04 / Debian 12 请换用 `qtbase5-dev libfcitx5-qt-dev`，并另行准备 ONNX Runtime）
+
+两个音频采集库均在运行期 `dlopen` 加载，不会成为 addon 的链接期依赖；但编译期仍需要 PulseAudio 头文件。
 
 ### 编译
 
 ```bash
-# 克隆并初始化子模块（获取 Silero VAD 模型）
+# 克隆并初始化子模块（Silero VAD 模型 + sherpa-onnx 源码）
 git clone https://github.com/devcxl/fcitx5-voice-input.git
 cd fcitx5-voice-input
 git submodule update --init --recursive
@@ -222,19 +235,24 @@ sudo cmake --install build --prefix /usr
 
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
-| `BUILD_TESTS` | `OFF` | 构建测试 |
+| `BUILD_TESTS` | `OFF` | 构建单元与集成测试 |
 | `ONNXRUNTIME_ROOT` | — | ONNX Runtime 自定义安装路径 |
+| `ENABLE_SHERPA_ONNX` | `ON` | 本地 ASR。优先内嵌编译 `third_party/sherpa-onnx`，其次系统库；`OFF` 时两个本地后端编译为 stub |
+| `ENABLE_MODEL_MANAGER_GUI` | `ON` | 启用 Sherpa 时构建 `fcitx5-configtool` 的 Qt5/Qt6 模型管理配置页插件 |
+| `SHERPA_ONNX_ROOT` | — | 系统 sherpa-onnx 自定义安装路径（子模块缺失时使用） |
+
+音频捕获后端由依赖探测自动决定，不提供 CMake 开关；不安装 `pipewire-0.3` 开发包即不会编入 PipeWire 直连后端。
 
 
 ## 注意事项
 
 - **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf`、`voiceinput-volcengine.conf` 和 `voiceinput-mistral.conf` 中，请注意文件权限
-- **网络要求**：OpenAI / 火山引擎 / Mistral 后端需要网络连接。本地 ASR 可通过 `AsrEngine` / `AsrSession` 接口后续扩展
-- **音频设备**：启动时自动选择系统音频输入设备（优先 `alsa_input.*` 麦克风，自动排除 Monitor 与回声消除源），暂不支持手动指定设备
+- **网络要求**：OpenAI / 火山引擎 / Mistral 后端需要网络连接。内置的本地后端 `sherpa_onnx`（本地流式）与 `sherpa_offline`（X-ASR 本地非流式）完全在本机识别，断网可用，见 [sherpa-onnx.md](docs/guide/providers/sherpa-onnx.md) 与 [sherpa-offline.md](docs/guide/providers/sherpa-offline.md)
+- **音频设备**：录音路由由系统音频服务（PulseAudio / WirePlumber）决定。插件不枚举、不筛选设备，也不保存设备 ID：建流时不指定 source，尊重系统默认输入或音频管理器为本应用保存的设备偏好。暂不支持手动指定设备；请确认默认输入不是回放 Monitor 源
 - **VAD 模型**：Silero VAD 模型通过 git submodule 分发（`third_party/silero-vad/`），编译时自动复制到安装目录。构建前务必执行 `git submodule update --init --recursive`
 - **PipeWire 用户**：PulseAudio 后端也能在 pipewire-pulse 下正常工作，仅在 PulseAudio 完全不可用时 fallback 到 PipeWire 直连
-- **本地 ASR**：暂未实现。代码提供了 `AsrEngine`（会话工厂）/ `AsrSession`（会话）抽象接口，后续可扩展本地引擎
-- **窗口切换**：快速切换窗口时插件使用延迟停止机制（200ms），不会频繁重启流水线。长时间切出后会自动停止
+- **本地 ASR**：已实现（`sherpa_onnx` 本地流式、`sherpa_offline` X-ASR 本地非流式）。模型不随安装包分发，在 `fcitx5-configtool` 中点击「管理本地模型」（或调用 `voice-input-model-installer`）下载或导入官方归档，经 SHA-256 校验与子进程试加载后原子发布生效
+- **窗口切换**：失焦会立即暂停识别（丢弃新采样、取消在途会话），但录音流保持打开；回焦复用同一条流。切换到其他输入法、更改输入法组或退出 Fcitx5 时才释放录音流
 
 ## 架构简介
 
@@ -245,7 +263,7 @@ sudo cmake --install build --prefix /usr
 SpeechEvent 类型: Begin（说话开始）→ Audio（32ms 帧，Pipeline 聚合到 200ms）→ End（静音）/ Cancel（语音太短丢弃）
 ```
 
-主线程 + 捕获线程 + VAD worker + 每语音段独立的会话 worker，通过 `ThreadSafeQueue` 连接各阶段。每句语音是一个 `AsrSession`（由 `AsrEngine::StartSession` 工厂创建），完成后由 `SessionReaper` 超时回收，并发结果按说话顺序保序上屏。详见 [ARCHITECTURE.md](docs/03-architecture/system-design/ARCHITECTURE.md)。
+主线程 + 捕获线程 + VAD worker + 每语音段独立的会话 worker，通过 `ThreadSafeQueue` 连接各阶段。每句语音是一个 `AsrSession`（由 `AsrEngine::StartSession` 工厂创建），完成后由 `SessionReaper` 超时回收，并发结果按说话顺序保序上屏。详见 [ARCHITECTURE.md](docs/architecture/index.md)。
 
 ## 许可证
 

@@ -20,16 +20,17 @@
 
 </div>
 
-**fcitx5-voice-input** is a Fcitx5 addon for voice input. Captures audio via PulseAudio (or PipeWire fallback), detects speech segments with Silero ONNX VAD, and transcribes via OpenAI-compatible API, Volcengine Doubao streaming ASR, or Mistral Realtime streaming transcription.
+**fcitx5-voice-input** is a Fcitx5 addon for voice input. Captures audio via PulseAudio (or PipeWire fallback), detects speech segments with Silero ONNX VAD, and transcribes via OpenAI-compatible API, Volcengine Doubao streaming ASR, Mistral Realtime streaming transcription, or fully local sherpa-onnx backends (streaming / X-ASR non-streaming).
 
 ## Features
 
-- Voice input (OpenAI Whisper API / compatible services, Volcengine Doubao streaming ASR, or Mistral Realtime streaming)
+- Voice input (OpenAI Whisper API / compatible services, Volcengine Doubao streaming ASR, Mistral Realtime streaming, or local sherpa-onnx streaming / X-ASR non-streaming recognition)
 - Silero ONNX VAD for automatic speech segmentation (no push-to-talk required)
-- Real-time partial transcript update during speech (Volcengine / Mistral Realtime / OpenAI Realtime backends)
+- Real-time partial transcript update during speech (Volcengine / Mistral Realtime / OpenAI Realtime / local sherpa-onnx streaming backends)
+- Fully local operation with the sherpa-onnx backends — audio never leaves the machine, works offline, with built-in controlled model management in `fcitx5-configtool`
 - Queue-based pipeline: Audio Capture → VAD → ASR → EventDispatcher → commit
 - Graphical configuration via `fcitx5-configtool`
-- Smart delayed stop on window switching
+- Focus-aware capture: switching windows pauses recognition immediately while keeping the audio stream; returning to Voice Input resumes without a restart
 
 <p align="center">
   <img width="720" alt="Demo" src="https://github.com/user-attachments/assets/48164962-deba-4328-bf26-70cd258f86a6" />
@@ -169,7 +170,7 @@ Set `ActiveBackend=mistral`, click the gear button to open the Mistral config pa
 | `ApiKey` | API Key | **(required)** |
 | `Model` | Model name | `voxtral-mini-transcribe-realtime-2602` |
 | `CommitIntervalMs` | Periodic commit interval (ms); keeps emitting partials for long speech | `5000` |
-| `TargetStreamingDelayMs` | Target streaming delay (ms, 0-1000); higher = lower latency but more aggressive partials | `0` |
+| `TargetStreamingDelayMs` | Target streaming delay (ms, 0-1000); higher = waits for more context, so text arrives later but is more accurate; lower = faster but less accurate | `0` |
 
 This backend uses the [Mistral Realtime transcription API](https://docs.mistral.ai/capabilities/transcription/) over WebSocket. Audio is sent as 16kHz PCM directly (no resampling needed). Partial `transcription.text.delta` events update the preedit live; the final `transcription.done` commits on speech end. Connection drops are handled with automatic reconnection keeping the same session.
 
@@ -177,32 +178,44 @@ This backend uses the [Mistral Realtime transcription API](https://docs.mistral.
 
 1. Switch to **Voice Input** IME
 2. Start speaking — VAD automatically detects speech and records
-3. With the **Volcengine**, **Mistral Realtime** or **OpenAI Realtime** backend, partial recognition text appears in the preedit area in real-time as you speak
+3. With **Volcengine**, **Mistral Realtime**, **OpenAI Realtime**, or **Sherpa-ONNX Local Streaming** (`sherpa_onnx`), partial recognition text appears in the preedit area in real-time as you speak
 4. Stop speaking (default 800ms silence timeout) — final recognition result is committed
 5. Stay in Voice Input mode and continue speaking for consecutive recognition
 
-When switching windows, the plugin delays stop by 200ms. Quick switch-back cancels the stop, avoiding unnecessary restarts.
+When you switch windows, the plugin pauses recognition immediately: new audio is discarded and in-flight sessions are cancelled, but the capture stream stays open. Switching back to Voice Input resumes with the same stream. The stream is released only when you explicitly switch to another input method, change the input method group, disable Voice Input, or quit Fcitx5.
 
 ## Build
 
 ### Dependencies
 
-- `fcitx5` — Input method framework
-- `libpulse-simple` — PulseAudio capture (preferred)
-- `libpipewire-0.3` — PipeWire capture (fallback)
+**Required:**
+
+- `fcitx5` development package — Input method framework (`libfcitx5core-dev` on Debian/Ubuntu, `fcitx5-devel` on Fedora/openSUSE, `fcitx5` on Arch; pkg-config `fcitx5` / `Fcitx5Core`)
+- `libpulse-simple` — PulseAudio capture: required build dependency and preferred capture backend
 - `jsoncpp` — JSON parsing
 - `libcurl` — HTTP/WebSocket client (>= 7.86.0, required for ASR)
 - `zlib` — Gzip compression (required for Volcengine backend)
+- `openssl` (Crypto) — SHA-256 verification for controlled local models
 - `onnxruntime` — Silero VAD ONNX Runtime
+- `gettext` — `msgfmt`, compiles `po/` translations (required at configure time)
+- `cmake` >= 3.20, a C++20 compiler, `pkg-config`, `git`
 
-> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire jsoncpp curl onnxruntime-cpu zlib`
+**Optional:**
+
+- `libpipewire-0.3` — Native PipeWire capture, used only as fallback when PulseAudio is unavailable. Without its development package the addon is simply built without the PipeWire backend
+- `sherpa-onnx` + `libarchive` — Local ASR (`ENABLE_SHERPA_ONNX=ON` by default, built from `third_party/sherpa-onnx` submodule) and the controlled model installer (`voice-input-model-installer`). `-DENABLE_SHERPA_ONNX=OFF` compiles both local backends as stubs
+- `Qt5` / `Qt6` (`Widgets`, `DBus`) + `Fcitx5Qt5/6WidgetsAddons` — Model management UI plugin in `fcitx5-configtool` (`ENABLE_MODEL_MANAGER_GUI=ON` by default; pass `-DENABLE_MODEL_MANAGER_GUI=OFF` to build without GUI)
+
+> **Arch Linux:** `sudo pacman -S base-devel cmake git gettext fcitx5 fcitx5-qt qt6-base pulseaudio pipewire jsoncpp curl openssl libarchive onnxruntime-cpu zlib`
 >
-> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libjsoncpp-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
+> **Debian/Ubuntu:** `sudo apt install build-essential cmake git pkg-config gettext fcitx5 libfcitx5core-dev libpulse-dev libpipewire-0.3-dev libjsoncpp-dev libcurl4-openssl-dev libssl-dev libarchive-dev libonnxruntime-dev zlib1g-dev qt6-base-dev libfcitx5-qt6-dev` (on Ubuntu 24.04 / Debian 12 use `qtbase5-dev libfcitx5-qt-dev`, and install ONNX Runtime separately)
+
+Both capture libraries are `dlopen`-ed at runtime, so they never become link-time dependencies of the addon; PulseAudio headers are still required to compile.
 
 ### Build Steps
 
 ```bash
-# Clone and init submodules (for Silero VAD model)
+# Clone and init submodules (Silero VAD model + sherpa-onnx sources)
 git clone https://github.com/devcxl/fcitx5-voice-input.git
 cd fcitx5-voice-input
 git submodule update --init --recursive
@@ -221,19 +234,24 @@ sudo cmake --install build --prefix /usr
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `BUILD_TESTS` | `OFF` | Build tests |
+| `BUILD_TESTS` | `OFF` | Build unit and integration tests |
 | `ONNXRUNTIME_ROOT` | — | Custom ONNX Runtime install path |
+| `ENABLE_SHERPA_ONNX` | `ON` | Local ASR. Built from the `third_party/sherpa-onnx` submodule, else a system library; `OFF` compiles both local backends as stubs |
+| `ENABLE_MODEL_MANAGER_GUI` | `ON` | Build the Qt5/Qt6 model management UI plugin for `fcitx5-configtool` (when Sherpa is enabled) |
+| `SHERPA_ONNX_ROOT` | — | Custom system sherpa-onnx install path (used when the submodule is absent) |
+
+Audio capture backends are selected automatically by dependency probing — there is no CMake switch to disable one. Skipping the `pipewire-0.3` development package is what builds the addon without native PipeWire capture.
 
 
 ## Notes
 
 - **API Key Security**: API keys are stored in plain text in `~/.config/fcitx5/conf/voiceinput-openai.conf`, `voiceinput-volcengine.conf` and `voiceinput-mistral.conf`. Ensure proper file permissions
-- **Network Required**: OpenAI / Volcengine / Mistral backends require internet. Local ASR can be added via the `AsrEngine` / `AsrSession` interfaces
-- **Audio Device**: The input device is auto-selected at startup (prefers `alsa_input.*` microphones; Monitor and echo-cancel sources are skipped). Manual device selection is not supported yet
+- **Network Required**: OpenAI / Volcengine / Mistral backends require internet. The built-in local backends — `sherpa_onnx` (streaming) and `sherpa_offline` (X-ASR non-streaming) — run entirely on-device without network access, see [sherpa-onnx.md](docs/guide/providers/sherpa-onnx.md) and [sherpa-offline.md](docs/guide/providers/sherpa-offline.md)
+- **Audio Device**: Recording routes are managed by the system audio service (PulseAudio / WirePlumber). The addon does not enumerate, filter or store device IDs: it opens a stream without an explicit source and respects the system default or the per-application preference saved by your audio manager. Manual device selection is not supported yet; make sure the default input is not a playback Monitor source
 - **VAD Model**: The Silero VAD model is distributed via git submodule (`third_party/silero-vad/`) and copied to the install directory at build time. Run `git submodule update --init --recursive` before building
 - **PipeWire Users**: The PulseAudio backend works fine under pipewire-pulse. Native PipeWire is only used as fallback when PulseAudio is completely unavailable
-- **Local ASR**: Not yet implemented. The codebase provides `AsrEngine` (session factory) / `AsrSession` abstract interfaces for future local ASR integration
-- **Window Switching**: A 200ms delayed stop prevents unnecessary restarts on quick window switches. Long inactivity will stop the pipeline
+- **Local ASR**: Implemented (`sherpa_onnx` streaming and `sherpa_offline` X-ASR non-streaming). Models are not shipped with the package; install or import the pinned official release archives via **Manage Local Models** in `fcitx5-configtool` (or `voice-input-model-installer`), verified by SHA-256 and trial-load before activation
+- **Window Switching**: Losing focus pauses recognition (new audio is discarded, in-flight sessions are cancelled) while the capture stream stays open; regaining focus reuses the same stream. Switching to another input method, changing the input method group, or quitting Fcitx5 releases it
 
 ## Architecture Overview
 
@@ -244,7 +262,7 @@ Audio Capture Thread → FrameQueue → VAD Worker → SpeechEventQueue → ASR 
 SpeechEvent types: Begin (speech onset) → Audio (32ms frames, batched to 200ms by Pipeline) → End (silence) / Cancel (too short)
 ```
 
-Main thread + capture thread + VAD worker + per-session ASR workers, connected by `ThreadSafeQueue`. Every utterance is an `AsrSession` (factory: `AsrEngine::StartSession`); finished sessions are reaped by `SessionReaper` with timeout, and concurrent results are delivered in creation order. See [ARCHITECTURE.md](docs/03-architecture/system-design/ARCHITECTURE.md) for details.
+Main thread + capture thread + VAD worker + per-session ASR workers, connected by `ThreadSafeQueue`. Every utterance is an `AsrSession` (factory: `AsrEngine::StartSession`); finished sessions are reaped by `SessionReaper` with timeout, and concurrent results are delivered in creation order. See [ARCHITECTURE.md](docs/architecture/index.md) for details.
 
 ## License
 

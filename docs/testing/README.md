@@ -16,15 +16,18 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 
 ## 测试清单
 
+表按 `tests/CMakeLists.txt` 与 `src/model_gui/tests/CMakeLists.txt` 的 `add_test` 注册项维护；`*` 通配行对应同一测试可执行文件展开的多个场景用例，新增或删除测试须同步本表。
+
 | 测试 | 覆盖范围 | 类型 |
 |------|---------|------|
-| `sherpa_paths_test` | 热词路径与编码判定（cjkchar/bpe）、逐字拆分、缺失/空文件回退、不可读文件降级（`chmod 000` 时三种编码均不把路径交给 sherpa，root 下报 77 记 SKIP） | 单元 |
-| `sherpa_model_verify_test` | 受控模型解析与逐文件 SHA-256/尺寸校验：清单固定 id/version、缺文件、篡改、符号链接、在线/离线错配 | 单元 |
+| `model_gui_installer_protocol_test` / `model_gui_model_status_test` / `model_gui_installer_runner_test` / `model_gui_model_check_runner_test` / `model_gui_plugin_test` / `model_gui_poll_test` | Qt 模型管理配置页插件：安装器 JSON 行协议解析、运行状态解析、`QProcess` 启动与取消、安装状态查询、插件加载与页面交互、有界轮询（`ENABLE_MODEL_MANAGER_GUI=ON` 时注册） | 单元 + 集成（Qt/D-Bus mock） |
+| `sherpa_paths_test` | 热词路径与编码判定（cjkchar/bpe）、逐字拆分与 ASCII 大写对齐、`PrepareSherpaBpeVocab` 派生词表分值与损坏回退、缺失/空文件回退、不可读文件降级（`chmod 000` 时三种编码均不把路径交给 sherpa，root 下报 77 记 SKIP） | 单元 |
+| `sherpa_model_verify_test` | 受控模型解析与逐文件 SHA-256/尺寸校验：清单固定 id/version、缺文件、篡改、符号链接、流式/非流式错配 | 单元 |
 | `model_manager_config_test` | 本地后端配置中的 `ModelManager` 外部入口与隐藏行为 | 单元 |
-| `model_manager_test` / `model_manager_extract_test` / `model_manager_fs_test` / `model_manager_child_test` | 清单/路径/摘要、归档白名单解包、安装锁与原子发布、试加载子进程及状态查询 | 单元 + 子进程 |
+| `model_manager_test` / `model_manager_extract_test` / `model_manager_fs_test` / `model_manager_child_test` / `model_manager_publish_test` / `model_manager_safe_remove_test` | 清单/路径/摘要、归档白名单解包、安全文件系统与删除、安装锁与原子发布、试加载子进程及状态查询 | 单元 + 子进程 |
 | `model_manager_status_absent` / `model_manager_status_unknown` | `--check-model` 只读查询：未安装输出 `absent`、未知 id 失败 | 集成（真实安装器） |
 | `engine_backend_prepare_test` | 本地模型异步准备：代次过滤、单在途、取消不 join、结果引擎离主线程析构 | 单元 |
-| `engine_backend_switch_test` | 后端切换：云端同步、非活跃子配置不重载、模型通知、失败保留旧引擎/不回退云端、加载中销毁、快速本地↔云端切换、状态只读 | 集成（真实引擎） |
+| `engine_backend_*` | 后端切换：云端同步、非活跃子配置不重载、模型通知、失败保留旧引擎/不回退云端、加载中销毁、快速本地↔云端切换、状态只读 | 集成（真实引擎） |
 | `session_worker_completion_test` | worker 完成标志的等待语义（`WaitForWorkerCompletion`） | 单元 |
 | `audio_frame_assembler_test` | 音频帧组装（16kHz/512 samples 窗口） | 单元 |
 | `llm_request_cancellation_test` | LLM 请求按 generation 取消/发布门 | 单元 |
@@ -67,7 +70,7 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 - 旧猜源、200ms 失焦停流、未接投递门闸及旧 PipeWire 缓存分别由公开边界测试确认失败后修复。
 - Release 完整构建与 38 项 ctest 通过；10 项核心生命周期测试重复 20 轮通过，无 PipeWire 可选构建与相关测试通过。复核补充的其他 Voice Input 上下文误关和空 buffer 后首帧均先失败后修复。链接卫生仍满足无录音库直接符号/DT_NEEDED。
 - 用户于 2026-10-13 在自己的 XFCE 电脑上确认双麦克风正常、可通过音频管理器切换设备，接受该环境下的基本可用性。此为用户实测反馈，不是代理硬件测试；音频服务、实际采集后端和设备型号未提供，不推定 PulseAudio 与原生 PipeWire 均已覆盖。
-- 其他桌面、未确认的采集后端，以及失焦无上传/回焦无旧音频/托盘关闭的逐项现场结果仍未验证。PulseAudio 同步 read/join 停止风险仍是独立后续任务。详见 [调研与限制](../development/research/issue-54-audio-source-routing.md)。
+- 其他桌面、未确认的采集后端，以及失焦无上传/回焦无旧音频/托盘关闭的逐项现场结果仍未验证。PulseAudio 同步 read/join 停止风险仍是独立后续任务，现由 #95 跟踪。详见 [调研与限制](../development/research/issue-54-audio-source-routing.md)。
 
 ## 平台限制（已实测）
 
