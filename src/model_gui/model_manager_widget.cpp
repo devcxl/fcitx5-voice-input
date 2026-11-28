@@ -31,8 +31,8 @@ namespace fcitx::voiceinput {
 namespace {
 
 QString ModelDisplayName(ModelKind kind) {
-    return kind == ModelKind::Online ? Tr("在线模型（Sherpa Zipformer 流式）")
-                                     : Tr("离线模型（Sherpa X-ASR）");
+    return kind == ModelKind::Online ? Tr("流式模型（Sherpa Zipformer）")
+                                     : Tr("非流式模型（Sherpa X-ASR）");
 }
 
 } // namespace

@@ -22,15 +22,10 @@ namespace fcitx::voiceinput {
 
 namespace {
 
-QString ModelDisplayName(ModelKind kind) {
-    return kind == ModelKind::Online ? Tr("在线模型（Sherpa Zipformer 流式）")
-                                     : Tr("离线模型（Sherpa X-ASR）");
-}
-
 QString ModelDescription(ModelKind kind) {
     return kind == ModelKind::Online
-               ? Tr("语音边录边识别，全部推理在本机完成。")
-               : Tr("整段语音在静音后一次性识别，可在断网环境使用。");
+               ? Tr("语音边录边识别，全部推理在本机完成，断网可用。")
+               : Tr("整段语音在静音后一次性识别，全部推理在本机完成，断网可用。");
 }
 
 } // namespace
@@ -42,7 +37,7 @@ void ModelManagerWidget::buildUi() {
     header->setTextFormat(Qt::RichText);
     header->setWordWrap(true);
     header->setText(QStringLiteral("<b>%1</b><br/>%2")
-                        .arg(ModelDisplayName(kind_), ModelDescription(kind_)));
+                        .arg(title(), ModelDescription(kind_)));
     outer->addWidget(header);
 
     // ── 状态（数据来自引擎，缺数据一律显示"未知"）────────────────────────

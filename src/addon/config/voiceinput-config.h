@@ -38,12 +38,12 @@ struct AsrBackendAnnotation : public EnumAnnotation {
             "fcitx://config/addon/voiceinput/asr/mistral");
 
         config.setValueByPath("Enum/3", "sherpa_onnx");
-        config.setValueByPath("EnumI18n/3", _("Sherpa-ONNX (Local Realtime)"));
+        config.setValueByPath("EnumI18n/3", _("Sherpa-ONNX (Local Streaming)"));
         config.setValueByPath("SubConfigPath/3",
             "fcitx://config/addon/voiceinput/asr/sherpa_onnx");
 
         config.setValueByPath("Enum/4", "sherpa_offline");
-        config.setValueByPath("EnumI18n/4", _("Sherpa-ONNX X-ASR (Local Offline)"));
+        config.setValueByPath("EnumI18n/4", _("Sherpa-ONNX X-ASR (Local Non-streaming)"));
         config.setValueByPath("SubConfigPath/4",
             "fcitx://config/addon/voiceinput/asr/sherpa_offline");
     }

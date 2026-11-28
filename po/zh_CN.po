@@ -117,14 +117,11 @@ msgstr "正在录音中..."
 msgid "Mistral Realtime"
 msgstr "Mistral 实时流式"
 
-msgid "Sherpa-ONNX (Local Realtime)"
+msgid "Sherpa-ONNX (Local Streaming)"
 msgstr "Sherpa-ONNX 本地流式"
 
-msgid "Sherpa-ONNX X-ASR (Local Offline)"
-msgstr "Sherpa-ONNX X-ASR 本地离线"
-
-msgid "模型目录路径 (留空自动搜索默认目录)"
-msgstr "模型目录路径 (留空自动搜索默认目录)"
+msgid "Sherpa-ONNX X-ASR (Local Non-streaming)"
+msgstr "Sherpa-ONNX X-ASR 本地非流式"
 
 msgid "CPU 推理线程数"
 msgstr "CPU 推理线程数"
