@@ -318,9 +318,9 @@ void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
     text.erase(0, text.find_first_not_of(" \t\n\r"));
     text.erase(text.find_last_not_of(" \t\n\r") + 1);
 
-    // 转写文本属敏感个人信息，降级为 DEBUG（默认 INFO 级别不落盘内容）
+    // 转写文本属敏感个人信息，日志仅记录长度而非内容（PRD R-23）
     FCITX_DEBUG() << "[voice-input:openai] final session=" << state->sessionId
-                  << " \"" << text << "\"";
+                  << " len=" << text.size();
     if (resultCb_) resultCb_(text, true, state->sessionId);
 }
 

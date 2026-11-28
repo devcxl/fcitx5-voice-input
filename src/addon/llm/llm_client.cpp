@@ -250,8 +250,9 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
     Json::Reader reader;
     if (!reader.parse(response, json)) {
         FCITX_WARN() << "[voice-input:llm] JSON parse failed"
+                     << " http=" << httpCode
                      << " elapsed=" << elapsedMs << "ms"
-                     << " responseHead=" << response.substr(0, 200);
+                     << " responseLen=" << response.size();
         return;
     }
 
