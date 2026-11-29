@@ -131,6 +131,15 @@ foreach(scenario cloud-sync inactive-subconfig model-notify-inactive switch-fail
     set_tests_properties(engine_backend_${scenario} PROPERTIES TIMEOUT 10)
 endforeach()
 
+add_executable(engine_llm_hot_reload_test engine_llm_hot_reload_test.cpp)
+target_include_directories(engine_llm_hot_reload_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon ${FCITX5_INCLUDE_DIRS})
+target_link_libraries(engine_llm_hot_reload_test PRIVATE
+    "-Wl,$<TARGET_FILE:voice-input-addon>" ${FCITX5_LIBRARIES})
+add_dependencies(engine_llm_hot_reload_test voice-input-addon)
+add_test(NAME engine_llm_hot_reload_test COMMAND engine_llm_hot_reload_test)
+set_tests_properties(engine_llm_hot_reload_test PROPERTIES TIMEOUT 10)
+
 add_executable(llm_request_cancellation_test
     llm_request_cancellation_test.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/llm/llm_client.cpp

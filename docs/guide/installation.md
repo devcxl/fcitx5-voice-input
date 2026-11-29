@@ -48,6 +48,8 @@ makepkg -si
 sudo apt install ./fcitx5-voice-input_*_amd64.deb
 ```
 
+> **Ubuntu 24.04 / Debian 12 运行时提示**：这两个发行版的官方仓库不含 `onnxruntime` 包，因此对应的 Release `.deb` 无法声明 `libonnxruntime` 依赖，也未随包携带该共享库。安装完 `.deb` 后需自行安装 **ONNX Runtime 1.28.0**（linux-x64，如从官方 NuGet 包 `Microsoft.ML.OnnxRuntime` 1.28.0 提取 `libonnxruntime.so`，放入 `/usr/local/lib/` 并建立 `libonnxruntime.so.1` 软链后执行 `sudo ldconfig`），否则 Fcitx5 无法加载 `voice-input-addon.so`。Ubuntu 26.04 与 Debian 13 的 `.deb` 已通过 `dpkg-shlibdeps` 自动声明系统 `libonnxruntime` 依赖，无需手动操作。
+
 ### 2. Fedora 44 (`.rpm`)
 
 当前只构建 Fedora 44 的产物：

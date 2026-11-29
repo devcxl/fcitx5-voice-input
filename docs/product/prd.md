@@ -144,7 +144,7 @@ change_type: feature
 
 # Dependencies and Constraints
 
-- **构建依赖**：fcitx5（≥5.1.19）开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`）、gettext（`msgfmt`，必需）、jsoncpp、libcurl（≥7.86.0，WS 要求）、zlib、OpenSSL（Crypto，本地模型校验）、onnxruntime（Silero VAD）、`libpulse-simple`（必需采集基线）；PipeWire（`pipewire-0.3`）可选，仅作直连回退。本地 ASR 由 `third_party/sherpa-onnx` 子模块内嵌编译（`ENABLE_SHERPA_ONNX`，默认 `ON`），也可通过 `SHERPA_ONNX_ROOT` 指向系统库；模型安装器另需 `libarchive`，Qt 模型管理界面（`ENABLE_MODEL_MANAGER_GUI`，默认 `ON`）另需 Qt5/Qt6 Widgets+DBus 与对应版本 Fcitx5 Qt WidgetsAddons。
+- **构建依赖**：fcitx5（≥5.0.21）开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`）、gettext（`msgfmt`，必需）、jsoncpp、libcurl（≥7.86.0，WS 要求）、zlib、OpenSSL（Crypto，本地模型校验）、onnxruntime（Silero VAD）、`libpulse-simple`（必需采集基线）；PipeWire（`pipewire-0.3`）可选，仅作直连回退。本地 ASR 由 `third_party/sherpa-onnx` 子模块内嵌编译（`ENABLE_SHERPA_ONNX`，默认 `ON`），也可通过 `SHERPA_ONNX_ROOT` 指向系统库；模型安装器另需 `libarchive`，Qt 模型管理界面（`ENABLE_MODEL_MANAGER_GUI`，默认 `ON`）另需 Qt5/Qt6 Widgets+DBus 与对应版本 Fcitx5 Qt WidgetsAddons。
 - **运行时依赖（dlopen）**：libpulse-simple / libpipewire 运行期按候选 soname 加载，库缺失时优雅降级。
 - **Silero VAD 模型**：`silero_vad.onnx` 需随包分发至 `VOICE_INPUT_MODEL_DIR`，模型缺失时管道启动失败并回滚捕获。
 - **Fcitx5 集成**：addon 为 `OnDemand=True` 共享库，必须保持主线程渲染/事件处理不被阻塞。

@@ -60,6 +60,7 @@ private:
     // 后端构造与切换（engine_backend.cpp）。全部只在主线程调用。
     AsrBackendSnapshot SnapshotActiveAsrBackend() const;
     void ReloadAsrBackend(const char* reason);
+    void ReloadLlmClient();
     void ApplyPreparedAsrBackend(uint64_t generation,
                                  std::unique_ptr<AsrEngine> engine,
                                  const std::string& error);

@@ -28,6 +28,7 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 | `model_manager_status_absent` / `model_manager_status_unknown` | `--check-model` 只读查询：未安装输出 `absent`、未知 id 失败 | 集成（真实安装器） |
 | `engine_backend_prepare_test` | 本地模型异步准备：代次过滤、单在途、取消不 join、结果引擎离主线程析构 | 单元 |
 | `engine_backend_*` | 后端切换：云端同步、非活跃子配置不重载、模型通知、失败保留旧引擎/不回退云端、加载中销毁、快速本地↔云端切换、状态只读 | 集成（真实引擎） |
+| `engine_llm_hot_reload_test` | LLM 配置热更新：启动禁用、运行期启用与修改模型/流式标志、非 openai 活跃后端下保存 `asr/openai` 仍热更新 LLM 且不重建 ASR、运行期关闭或清空模型时清空 `LLMClient` | 集成（真实引擎） |
 | `session_worker_completion_test` | worker 完成标志的等待语义（`WaitForWorkerCompletion`） | 单元 |
 | `audio_frame_assembler_test` | 音频帧组装（16kHz/512 samples 窗口） | 单元 |
 | `llm_request_cancellation_test` | LLM 请求按 generation 取消/发布门 | 单元 |

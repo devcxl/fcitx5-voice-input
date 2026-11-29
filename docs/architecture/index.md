@@ -309,7 +309,7 @@ build/
 ### 打包
 
 - **Arch Linux**: [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)在仓库外部单独维护，不在 CI/Release 中构建
-- **DEB**: CPack 自动生成（dpkg-shlibdeps 自动依赖）
+- **DEB**: CPack 自动生成；`onnx: system` 发行版（Ubuntu 26.04 / Debian 13）开启 `dpkg-shlibdeps` 自动计算依赖（含 `libonnxruntime`），`onnx: download` 发行版（Ubuntu 24.04 / Debian 12）采用手写基础依赖列表（不含 onnxruntime，用户需自备运行时）
 - **RPM**: CPack / rpmbuild 自动依赖
 - **CI**: 6 发行版容器矩阵（ubuntu-24.04 / ubuntu-26.04 / debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），各发行版原生容器内构建原生包 + 链接校验（nm/readelf/dlopen smoke）
 

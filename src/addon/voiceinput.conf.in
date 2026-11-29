@@ -12,7 +12,7 @@ Library=voice-input-addon
 Version=@PROJECT_VERSION@
 
 [Addon/Dependencies]
-0=core:@PROJECT_VERSION@
+0=core:5.0.21
 
 [Addon/SubConfig]
 VoiceInput=fcitx://config/addon/voiceinput
