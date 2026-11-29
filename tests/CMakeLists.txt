@@ -420,9 +420,9 @@ foreach(backend realtime volcengine)
     endforeach()
 endforeach()
 
-# ── PulseAudio 录音源路由回归（issue #54）────────────────────────────
+# ── PulseAudio 录音源路由与异步停止回归（issue #54 / #95）──────────
 # 真实 capture 编入测试目标（在真实 dlopen 边界运行 Start/Stop），不链接
-# libpulse-simple——dlopen 由 capture 自身完成，测试可执行文件不感知假库。
+# libpulse——dlopen 由 capture 自身完成，测试可执行文件不感知假库。
 # 假库与假 pactl 只写入构建目录；测试子进程经 LD_LIBRARY_PATH / PATH 加载，
 # 绝不安装或覆盖系统库，也不接触真实音频服务/设备/网络。
 if(PULSE_FOUND)
@@ -431,7 +431,7 @@ add_library(fake_pulse SHARED
 )
 set_target_properties(fake_pulse PROPERTIES
     PREFIX "lib"
-    OUTPUT_NAME "pulse-simple"
+    OUTPUT_NAME "pulse"
     SUFFIX ".so.0"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-pulse"
 )
