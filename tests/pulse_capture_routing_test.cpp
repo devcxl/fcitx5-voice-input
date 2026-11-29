@@ -328,6 +328,12 @@ int RunChild(const std::string& scenario) {
         Check(frame.pcm[0] == 0x1234, "frame carries pa_stream_peek data");
         Check(frame.pcm[fcitx::kWindowSize - 1] == 0x1234, "full 512-sample window filled");
     }
+    // DeliverFrame() executes before pa_stream_drop() releases the peeked buffer,
+    // so wait boundedly for the drop counter to reflect completion.
+    const auto dropDeadline = SteadyClock::now() + 2s;
+    while (fp.readCount() == 0 && SteadyClock::now() < dropDeadline) {
+        std::this_thread::sleep_for(1ms);
+    }
     Check(fp.readCount() >= 1, "pa_stream_peek/drop was called");
 
     if (scenario == "pause" || scenario == "rapid") {
