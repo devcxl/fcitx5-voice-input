@@ -2,19 +2,26 @@
 
 > 早期补丁版本 v0.1.1–v0.1.4 未单独维护条目，变更历史见对应 Git tag 与 GitHub Releases。
 
-## [Unreleased]
+## [0.7.0] - 2026-11-29
 
 ### Added
-- 本地模型管理：新增 `voice-input-model-installer` 一次性安装进程与 fcitx5-configtool 的 Qt 模型管理页，支持下载或导入官方压缩包、进度与取消、安装校验及运行状态展示（流式 `online-zipformer` / 非流式 `offline-x-asr`）
-- 受控模型加载：本地后端只从编译期清单解析固定 id/version，`Init` 前逐文件校验 SHA-256 与字节数；版本目录从 `models` 起拒绝符号链接，`install.json` 不作为信任依据
-- 本地模型异步准备：首次激活与热切换在后台线程加载模型，主线程按 generation 取回结果；加载期间显示「本地模型加载中...」，仍在语音输入上下文时完成后自动启动 pipeline
-- 模型运行状态只读镜像（`model/status/online|offline`）：`idle` / `loading` / `ready` / `failed` 与实际加载的模型 id/version，供 GUI 轮询；`setSubConfig("model/online|offline")` 作为安装完成通知触发重载
+- 本地离线/流式 ASR（sherpa-onnx）：新增 `sherpa_onnx`（流式 Zipformer）与 `sherpa_offline`（非流式 X-ASR）两个本地语音识别后端，支持本地热词提权（`HotwordsFile` / `HotwordsScore`）与断网识别（#71）
+- 本地模型管理：新增 `voice-input-model-installer` 一次性受控安装进程与 `fcitx5-configtool` 的 Qt5/Qt6 模型管理配置页插件（`libvoice-input-model-gui.so`），支持下载或导入官方压缩包、进度与取消、安装校验及运行状态展示（流式 `online-zipformer` / 非流式 `offline-x-asr`）（#71）
+- 受控模型加载与异步准备：本地后端只从编译期清单解析固定 id/version，`Init` 前逐文件校验 SHA-256 与字节数（防符号链接）；首次激活与热切换在后台线程加载模型，加载期间显示「本地模型加载中...」，不阻塞 Fcitx5 主线程（#71）
+- 模型运行状态只读镜像（`model/status/online|offline`）：向配置界面暴露 `idle` / `loading` / `ready` / `failed` 与实际加载的模型版本；`setSubConfig("model/online|offline")` 在安装完成后自动触发热重载（#71）
+
+### Fixed
+- 修复 PulseAudio 设备挂起/服务无响应时 `Stop()` 可能无界阻塞主线程的问题：从同步 `libpulse-simple`（`pa_simple_read` + `join`）迁移至 `libpulse` 异步 `pa_threaded_mainloop` + `pa_stream`，建连受 2s 超时约束、`Stop()` 有界退出（<200ms），保持零链接依赖 `dlopen`、系统委托路由与单锁线程安全（#95, #104）
+- 修复 Mistral Realtime 握手错误诊断、协议防护与文本收尾：安全记录 HTTP 状态码且对 401/403/404 等永久拒绝不重试，新增独立协议模块 `mistral_protocol.h` 严格校验字段类型（防 `Json::LogicError` 崩溃），接入 `RunAsrWorker` 异常边界并等待 `session.created` 后推流（#53）
+- 修复保存 `asr/openai` 子配置后 LLM 后处理开关、模型、提示词与流式选项未热更新的问题，跨全部活跃 ASR 后端即时生效（#84, #103）
+- 修复日志隐私合规问题：OpenAI ASR 调试日志与 LLM 解析失败警告改为仅输出字符长度与 HTTP 状态码，不再记录语音转写或润色正文（#94, #103）
+- 修复 `voiceinput.conf.in` 将插件版本号误填为 Fcitx5 Core 依赖版本的问题，统一 Fcitx5 最低版本口径为 `5.0.21`（#66, #103）
+- 修复 X-ASR 本地热词 `bpe_vocab` 失效问题：由已校验 `tokens.txt` 派生合法分值的 `bpe-vocab.txt`，并对不可读热词文件做前置校验与安全降级（#71）
 
 ### Changed
-- 本地 ASR 配置移除 `ModelDir`，改为「管理本地模型」入口；不再扫描模型目录或接受用户指定的模型文件路径
-- 云端后端保持主线程同步初始化；本地后端切换会先摘除旧引擎，同一后端重载失败保留旧引擎，云端切本地失败不回退云端
-- 仅当前后端相关的配置变化才重建引擎；无关子配置保存不再触发本地模型重载
-- 热词编码按已校验模型词表判定；X-ASR 非流式后端由已校验 `tokens.txt` 派生合法分值的 `bpe-vocab.txt`，不加载未纳入清单的 `bpe.vocab`
+- 本地 ASR 配置移除 `ModelDir`，改为「管理本地模型」入口；配置与界面文案统一为「本地流式 / 本地非流式」；仅当前活跃后端相关子配置变更才重载 ASR 引擎，同一后端重载失败保留旧引擎、云端切本地失败不回退云端（#71）
+- CI ONNX Runtime 下载策略改用官方 NuGet 包 `Microsoft.ML.OnnxRuntime` 1.28.0（SHA-256 校验），适配上游 GitHub Releases 不可用问题；`ci.yml` 的 `pull_request` 触发移除 `paths-ignore` 以满足分支保护门禁（#71, #102）
+- 全量文档同步最新实现：新增本地流式/非流式后端指南与 `ADR-0005` / `ADR-0006`，补齐老发行版（Ubuntu 24.04 / Debian 12）DEB 的 onnxruntime 运行时说明与 `ldd` 排查步骤，修复 VitePress 站点 logo 路径与文档死链（#77, #101, #102, #103, #104）
 
 ## [0.6.1] - 2026-11-06
 
