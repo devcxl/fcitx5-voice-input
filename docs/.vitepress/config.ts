@@ -89,6 +89,7 @@ export default withMermaid(
             { text: 'ADR-0003 WS 会话失败边界', link: '/architecture/adr/ADR-0003-ws-session-failure-boundary' },
             { text: 'ADR-0004 系统音频路由', link: '/architecture/adr/ADR-0004-system-managed-capture-routing' },
             { text: 'ADR-0005 Sherpa X-ASR 离线', link: '/architecture/adr/ADR-0005-sherpa-x-asr-offline-asr' },
+            { text: 'ADR-0006 Mistral 失败边界', link: '/architecture/adr/ADR-0006-mistral-realtime-failure-boundary' },
             { text: '架构评审 (2026-07-05)', link: '/architecture/reviews/2026-07-05-architecture-review' },
           ],
         },
