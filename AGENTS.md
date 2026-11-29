@@ -70,6 +70,7 @@ src/
 │   │   ├── sherpa_offline_asr.cpp/.h   # Sherpa-ONNX X-ASR 本地非流式引擎（OfflineRecognizer）
 │   │   ├── protocol/                   # 纯协议编解码（无状态/无 I/O）
 │   │   │   ├── realtime_protocol.h     # OpenAI Realtime 事件构建/解析
+│   │   │   ├── mistral_protocol.h      # Mistral Realtime 事件构建/解析与类型校验
 │   │   │   └── volcengine_protocol.h   # 火山引擎 SAUC 帧编解码
 │   │   └── utils/                      # ASR 内部工具
 │   │       ├── base64.cpp/.h           # Base64 编解码
