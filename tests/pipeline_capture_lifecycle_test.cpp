@@ -205,10 +205,12 @@ void VerifyDebugLog(const std::string& log) {
                 pause.find(" total_ms=") != std::string::npos,
             "pipeline.pause end fields are incomplete");
 
-    // The fake read sleeps for 300 ms. Stop joins it, so the measured duration
-    // must be clearly above the default 2 ms fake read.
-    Require(NumberAfter(TimingLine(log, stopEnd), "elapsed_ms=") >= 100,
-            "capture.stop did not account for the delayed fake read");
+    // The fake mainloop stop sleeps for 60 ms while the audio device is stalled
+    // for 5000 ms. Async Stop() must not block on the 5000 ms stalled device,
+    // while DEBUG timing still measures the actual Stop() duration.
+    const int stopElapsedMs = NumberAfter(TimingLine(log, stopEnd), "elapsed_ms=");
+    Require(stopElapsedMs >= 40 && stopElapsedMs < 1000,
+            "capture.stop must measure Stop() duration without blocking on a stalled device");
 }
 
 } // namespace
@@ -310,12 +312,15 @@ int main() {
                 Require(fakepulse_free_count() == 2, "close did not free the stream");
                 pipeline.Stop();
                 Require(fakepulse_free_count() == 2, "repeated close freed twice");
+                Require(fakepulse_protocol_violations() == 0,
+                        "libpulse thread/lock contract violated during lifecycle");
             }
             infoLog = capture.EndAndRead();
         }
         VerifyInfoLog(infoLog);
 
-        // DEBUG timing must include the capture.stop duration of an in-flight read.
+        // DEBUG timing must reflect Stop() duration while remaining bounded on a
+        // stalled device (5000 ms silence interval must not block Stop()).
         std::string debugLog;
         {
             LogFileCapture capture("pipeline-capture-debug");
@@ -332,15 +337,18 @@ int main() {
                 Require(WaitFor([&] { return fakepulse_read_count() > 0; }),
                         "DEBUG start did not begin capture reads");
 
-                fakepulse_set_read_delay_ms(300);
+                fakepulse_set_read_delay_ms(5000);
+                fakepulse_set_stop_delay_ms(60);
                 const auto readsBeforeStop = fakepulse_read_count();
                 Require(WaitFor([&] {
                             return fakepulse_read_count() > readsBeforeStop;
                         }),
-                        "capture read did not start before stop");
+                        "capture did not enter stalled interval before stop");
                 pipeline.Stop();
                 Require(!pipeline.IsCapturing() && !pipeline.IsRunning(),
                         "DEBUG stop did not stop capture");
+                Require(fakepulse_protocol_violations() == 0,
+                        "libpulse thread/lock contract violated during stalled stop");
             }
             debugLog = capture.EndAndRead();
         }

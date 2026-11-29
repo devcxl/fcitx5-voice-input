@@ -46,8 +46,8 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 | `ws_worker_*` | partial/error/final callback 抛异常、非标准异常、final 不重试；豆包空确认帧后仍正常交付 | 集成（真实会话 + 本地假 WS 服务端） |
 | `mistral_session_*` | HTTP 握手状态码与永久拒绝、创建/配置/推流/flush/end 顺序、正常全文、嵌套错误/非法字段、回调异常、取消与断连收尾 | 集成（真实 Mistral 会话 + 本地交互式 WS 服务端） |
 | `engine_ui_focus-*` | 失焦保流、回焦复用、新旧 generation、无焦点关闭、死亡流关闭、其他上下文切换/停用 Voice Input 不误关 | 集成（真实引擎 + Fcitx dispatcher） |
-| `pulse_capture_routing_test` | dev=nullptr/身份/格式、无 pactl、建流失败、暂停丢弃、在途 read 跨快速暂停/恢复 | 集成（真实 capture + dlopen 假库） |
-| `pipeline_capture_lifecycle_test` | 保流期间无识别、取消会话、清旧应用缓存、健康流复用、死流恢复、幂等关闭 | 集成（真实 Pipeline/Capture + 外部边界替身） |
+| `pulse_capture_routing_test` | dev=nullptr/可移流/身份/格式、无 pactl、建流失败与重试、暂停丢弃与半帧清空、设备挂起（5s 无帧）下 `Stop()` <200ms 有界返回、context/stream 建连超时清理与恢复、运行期流失败恢复、非对齐分片与 hole、libpulse 线程/锁协议零违规（#54 / #95） | 集成（真实 capture + dlopen 假库） |
+| `pipeline_capture_lifecycle_test` | 保流期间无识别、取消会话、清旧应用缓存、健康流复用、死流恢复、幂等关闭、设备挂起下有界 `Stop()` 与 DEBUG timing 校验 | 集成（真实 Pipeline/Capture + 外部边界替身） |
 | `pipewire_capture_lifecycle_test` | 保流/丢弃、新音频恢复、旧 RT callback 跨 epoch、空 buffer 后首帧、error 后 liveness 与资源回收 | 集成（真实 capture + dlopen 假库；PipeWire 可选编译） |
 
 ## 约定
@@ -79,7 +79,13 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 - 旧猜源、200ms 失焦停流、未接投递门闸及旧 PipeWire 缓存分别由公开边界测试确认失败后修复。
 - Release 完整构建与 38 项 ctest 通过；10 项核心生命周期测试重复 20 轮通过，无 PipeWire 可选构建与相关测试通过。复核补充的其他 Voice Input 上下文误关和空 buffer 后首帧均先失败后修复。链接卫生仍满足无录音库直接符号/DT_NEEDED。
 - 用户于 2026-10-13 在自己的 XFCE 电脑上确认双麦克风正常、可通过音频管理器切换设备，接受该环境下的基本可用性。此为用户实测反馈，不是代理硬件测试；音频服务、实际采集后端和设备型号未提供，不推定 PulseAudio 与原生 PipeWire 均已覆盖。
-- 其他桌面、未确认的采集后端，以及失焦无上传/回焦无旧音频/托盘关闭的逐项现场结果仍未验证。PulseAudio 同步 read/join 停止风险仍是独立后续任务，现由 #95 跟踪。详见 [调研与限制](../development/research/issue-54-audio-source-routing.md)。
+- 其他桌面、未确认的采集后端，以及失焦无上传/回焦无旧音频/托盘关闭的逐项现场结果仍未验证。详见 [调研与限制](../development/research/issue-54-audio-source-routing.md)。
+
+## PulseAudio 异步有界停止验证记录（#95）
+
+- `PulseAudioCapture` 由同步 `libpulse-simple`（`pa_simple_read` + `join`）迁移至 `libpulse` 异步 `pa_threaded_mainloop` + `pa_context` + `pa_stream`，保持 dlopen 零链接依赖、`dev=nullptr` 委托路由与既有应用/流身份。
+- `fake_pulse`（`libpulse.so.0`）内置线程/锁协议哨兵，校验所有 context/stream 调用持 mainloop 锁、先 `stop` 再 `free`、空 buffer 不调用 `drop`。
+- 新增 4 项专项回归（设备 5000ms 挂起下 `Stop()` <200ms 返回并可重启、context/stream 建连 2s 超时清理并可恢复、运行期流失败恢复、300 字节非对齐分片与静音 hole）；Release 与 Debug ASan/UBSan 均全绿通过。
 
 ## 平台限制（已实测）
 

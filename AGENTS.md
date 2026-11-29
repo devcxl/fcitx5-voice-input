@@ -24,7 +24,7 @@ cmake --build build -j"$(nproc)"
 
 ## 依赖
 
-必需：`fcitx5` 开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`，Arch `fcitx5`；pkg-config 名 `fcitx5` 或 `Fcitx5Core`）、`jsoncpp`、`libcurl`（>= 7.86.0）、`zlib`、`OpenSSL`（Crypto，SHA-256 校验）、`onnxruntime`（Silero VAD）、`gettext`（`msgfmt` 编译 `po/`，配置期必需）、`libpulse-simple`（PulseAudio 采集基线）。
+必需：`fcitx5` 开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`，Arch `fcitx5`；pkg-config 名 `fcitx5` 或 `Fcitx5Core`）、`jsoncpp`、`libcurl`（>= 7.86.0）、`zlib`、`OpenSSL`（Crypto，SHA-256 校验）、`onnxruntime`（Silero VAD）、`gettext`（`msgfmt` 编译 `po/`，配置期必需）、`libpulse`（PulseAudio 异步采集基线）。
 可选：
 - `pipewire-0.3`（libpipewire-0.3）：仅提供 PulseAudio 不可用时的直连回退；未安装其开发包时不编入该后端，构建不受影响。**运行时**两个录音库均为 dlopen 延迟加载（无链接期依赖），库升级/soname 变更不影响已安装 addon。
 - `libarchive`：`ENABLE_SHERPA_ONNX=ON` 时必需（`voice-input-model-installer` 安全解包）。
@@ -103,7 +103,7 @@ po/
 - **禁止安装**: 除非用户明确要求 `cmake --install`，否则只构建不安装。勿动 `/usr`、`~/.local` 等路径。
 - **PipeWire 回调**: `on_process` 内 ≤100μs，只写 ring buffer，禁止阻塞/VAD/分配
 - **音频捕获后端**: PulseAudio 是必需基线（兼容 PulseAudio 和 pipewire-pulse），PipeWire 为可选回退（由 pkg-config 探测自动定义编译宏 `HAVE_PIPEWIRE`，不提供 CMake 开关）；PulseAudio 不可用时回退到 PipeWire 直连
-- **录音库运行期加载（dlopen + dlsym 函数指针表）**: libpulse-simple/libpipewire **不链接**（无 DT_NEEDED、无未定义符号），各 capture 的 `LoadLib()` 在 Start 时 dlopen（RTLD_NOW|RTLD_GLOBAL，候选 soname 列表）并逐个 dlsym 填充函数指针表，所有 `pa_*`/`pw_*` 调用经函数指针间接调用。库缺失/soname 变更/符号不完整时后端优雅降级，addon 本体不受影响。兼容 Arch 构建的 `-z,now`（DF_1_NOW 强制立即绑定也无不解析符号，见 PR #20）
+- **录音库运行期加载（dlopen + dlsym 函数指针表）**: libpulse/libpipewire **不链接**（无 DT_NEEDED、无未定义符号），各 capture 的 `LoadLib()` 在 Start 时 dlopen（RTLD_NOW|RTLD_GLOBAL，候选 soname 列表）并逐个 dlsym 填充函数指针表，所有 `pa_*`/`pw_*` 调用经函数指针间接调用。库缺失/soname 变更/符号不完整时后端优雅降级，addon 本体不受影响。兼容 Arch 构建的 `-z,now`（DF_1_NOW 强制立即绑定也无不解析符号，见 PR #20）
 - **本地 ASR 与受控模型**: 默认开启（`ENABLE_SHERPA_ONNX=ON`，`-DENABLE_SHERPA_ONNX=OFF` 编为 stub）。模型仅接受编译期清单固定版本并逐文件校验 SHA-256；加载在后台线程异步完成，不阻塞主线程；热词文件前置校验可读性，X-ASR 由已校验 `tokens.txt` 派生 `bpe-vocab.txt`
 - **PipeWire**: on_process→ringbuffer(float32)→DrainLoop thread→int16 AudioFrame→FrameQueue
 - **Ring buffer**: `Clear()` 被故意省略（与 PipeWire 回调 data race），清空用 `Read()` drain 模式

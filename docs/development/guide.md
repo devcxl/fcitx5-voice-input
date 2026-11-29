@@ -19,7 +19,7 @@ Fcitx5 Addon（共享库），多线程架构（主线程 / Capture / VAD Worker
 | zlib | 压缩 |
 | onnxruntime | Silero VAD 推理 |
 | OpenSSL Crypto | 本地模型 SHA-256 校验 |
-| libpulse-simple | **必需**采集基线（PulseAudio，兼容 pipewire-pulse） |
+| libpulse | **必需**采集基线（PulseAudio 异步 mainloop，兼容 pipewire-pulse） |
 
 启用 Sherpa 模型管理时还需要 libarchive、Qt 5 或 Qt 6 的 Widgets/DBus 开发文件，以及对应版本的 Fcitx5 Qt WidgetsAddons。模型安装器和配置插件独立于 addon 构建。
 

@@ -39,7 +39,8 @@ else()
 endif()
 
 # PulseAudio 采集是必需基线，也兼容现代 PipeWire 桌面的 pipewire-pulse 服务。
-pkg_check_modules(PULSE REQUIRED libpulse-simple libpulse)
+# 运行期 dlopen libpulse.so.0（异步 mainloop API），仅需编译期头文件。
+pkg_check_modules(PULSE REQUIRED libpulse)
 
 # PipeWire 直连采集是可选运行时回退。
 pkg_check_modules(PIPEWIRE QUIET pipewire-0.3)

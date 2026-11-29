@@ -77,7 +77,7 @@ sudo zypper install ./fcitx5-voice-input-*.x86_64.rpm
 
 ### 1. 安装编译依赖
 
-fcitx5-voice-input 依赖 Fcitx5 核心开发包、JSON 解析库、curl、zlib、OpenSSL（Crypto）、ONNX Runtime、gettext（`msgfmt`），以及 PulseAudio 采集基线 `libpulse-simple`；PipeWire（`libpipewire-0.3`）为可选，仅提供 PulseAudio 不可用时的直连回退。启用本地 Sherpa 后端与模型管理界面时，另需 `libarchive` 与对应版本的 Qt / Fcitx5 Qt WidgetsAddons。
+fcitx5-voice-input 依赖 Fcitx5 核心开发包、JSON 解析库、curl、zlib、OpenSSL（Crypto）、ONNX Runtime、gettext（`msgfmt`），以及 PulseAudio 采集基线 `libpulse`；PipeWire（`libpipewire-0.3`）为可选，仅提供 PulseAudio 不可用时的直连回退。启用本地 Sherpa 后端与模型管理界面时，另需 `libarchive` 与对应版本的 Qt / Fcitx5 Qt WidgetsAddons。
 
 ::: code-group
 
@@ -118,7 +118,7 @@ sudo zypper install -y \
 
 :::
 
-> **说明**：`libpulse-simple` 是**必需编译依赖**（PulseAudio 是基线采集后端，同时兼容现代 PipeWire 桌面的 pipewire-pulse 服务）；`libpipewire-0.3` 为可选，仅提供 PulseAudio 不可用时的直连回退。两个库在运行时均采用 `dlopen` 延迟加载设计，不形成链接期硬依赖；未安装 PipeWire 开发包时只是不编入 PipeWire 直连后端，构建仍可完成（CI 的 `build-no-pipewire` job 即验证该路径）。
+> **说明**：`libpulse` 是**必需编译依赖**（PulseAudio 是基线采集后端，同时兼容现代 PipeWire 桌面的 pipewire-pulse 服务）；`libpipewire-0.3` 为可选，仅提供 PulseAudio 不可用时的直连回退。两个库在运行时均采用 `dlopen` 延迟加载设计，不形成链接期硬依赖；未安装 PipeWire 开发包时只是不编入 PipeWire 直连后端，构建仍可完成（CI 的 `build-no-pipewire` job 即验证该路径）。
 >
 > **本地模型**：addon 还需要 OpenSSL Crypto（模型文件 SHA-256 校验）。构建模型安装器与管理界面另需 libarchive、Qt 5/6 Widgets/DBus 与对应版本的 Fcitx5 Qt WidgetsAddons；不装 Qt 开发文件时可用 `-DENABLE_MODEL_MANAGER_GUI=OFF` 关闭管理界面。当 Sherpa 可用（`ENABLE_SHERPA_ONNX=ON` 且找到 sherpa-onnx）时，安装器仍会构建并需要 libarchive。
 
