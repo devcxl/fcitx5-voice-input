@@ -173,10 +173,11 @@ public:
 ```
 
 **PulseAudio 后端（优先）：**
-- 使用 `libpulse-simple` 同步读取 API
-- 创建独立线程 `CaptureLoop()` 循环读取
+- 使用 `libpulse` 异步 API（`pa_threaded_mainloop` + `pa_context` + `pa_stream`）
+- 事件驱动 `OnStreamRead` 回调经 `pa_stream_peek` / `pa_stream_drop` 读取并按 512 samples 拼帧，无阻塞读线程；支持非对齐分片与静音 hole（`data=nullptr`）
+- `Start()` 建连受 2s 超时约束；`Stop()` 在 mainloop 锁内注销回调并断流/断连后调用 `pa_threaded_mainloop_stop()` 立即打断 `poll()` 有界退出（设备挂起场景 < 200ms），无跨线程 free（PR #17 / issue #95）
 - 兼容传统 PulseAudio 和 pipewire-pulse 模拟层
-- `pa_simple_new` 的 `dev=nullptr`：不指定物理录音源，路由交给音频服务/音频管理器（默认源或按应用偏好）；不再执行 `pactl` 枚举、名称过滤或排序猜测
+- `pa_stream_connect_record` 的 `dev=nullptr` 且不设 `PA_STREAM_DONT_MOVE`：不指定物理录音源，路由交给音频服务/音频管理器（默认源或按应用偏好）；不再执行 `pactl` 枚举、名称过滤或排序猜测
 
 **PipeWire 后端（fallback）：**
 - 使用 `pw_thread_loop` + `pw_stream` 实时音频回调

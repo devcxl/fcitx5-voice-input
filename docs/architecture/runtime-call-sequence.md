@@ -36,7 +36,7 @@
 | 线程 | 职责 | 关键约束 |
 |---|---|---|
 | **主线程** | Fcitx5 事件循环、`eventDispatcher`、`PollResults`、UI 更新 | 只做队列读取与上屏，禁止阻塞 |
-| **Capture** | Pulse：1 个阻塞读线程（`pa_simple_read`）。PipeWire：`on_process` 回调 + `DrainLoop` 线程 | `on_process` ≤100μs，只写 ring buffer；取帧受 delivery gate 控制 |
+| **Capture** | Pulse：`pa_threaded_mainloop` 异步回调（`pa_stream_peek`/`drop`）。PipeWire：`on_process` 回调 + `DrainLoop` 线程 | `on_process` ≤100μs，只写 ring buffer；取帧受 delivery gate 控制；Pulse `Stop()` 有界打断 `poll()` |
 | **VADWorker** | 消费 `FrameQueue`，跑 Silero ONNX，产出 `SpeechEvent` | 独立 Idle/Speaking 状态机 |
 | **AsrDispatcherLoop** | 消费 `SpeechEventQueue`，起停会话、按 200ms 批量喂音频 | 唯一创建/回收会话的位置 |
 | **AsrPrepare worker（0/1）** | 首次激活或热切换时在后台 `CreateAsrEngine()` + `Init()`（含本地模型校验与加载） | 最多一个；只持有配置快照与结果槽，不访问引擎/Pipeline/配置对象 |
@@ -135,7 +135,7 @@ ReloadAsrBackend(reason)
 
 ```
 Capture 线程
-├── Pulse：pa_simple_read → AudioFrame → DeliverFrame(epoch)
+├── Pulse：pa_threaded_mainloop (OnStreamRead: peek/drop) → AudioFrame → DeliverFrame(epoch)
 └── PipeWire：on_process → ring buffer → DrainLoop → AudioFrame → DeliverFrame(epoch)
                                                    │
                                                    ▼

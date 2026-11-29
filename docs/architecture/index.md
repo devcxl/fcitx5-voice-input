@@ -188,7 +188,7 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
 - **原输入框销毁（`InputContextDestroyed`，`PreInputMethod`）**：清空待提交文本并 `DeactivateContext(true)` 保流。
 - 析构时 `Abort()`（`Stop()`）释放；不再有 200ms 延迟停止定时器。
 
-> **契约与风险**：录音流由音频服务管理，插件不枚举/筛选设备、不保存设备 ID；PulseAudio `dev=nullptr`、原生 PipeWire 无显式 target，尊重系统默认或该应用的设备偏好（见 [ADR-0004](adr/ADR-0004-system-managed-capture-routing.md)）。`Pause()` 禁止新的应用帧进入识别链路，并在停止 VAD/dispatcher 后取消当前会话；但已上传到服务端的 ASR/LLM 请求无法撤回。已删除的 200ms 延迟也从未是可靠的隐私上界；PulseAudio 同步 `pa_simple_read` + `join` 导致的阻塞停止仍是既有缺陷，由 issue #95（CAPTURE-54-001）跟踪，不承诺可靠的停止上界。2026-10-13 用户确认 XFCE 双麦与音频管理器切换通过，其他桌面/未确认的采集后端及完整生命周期现场验收仍待补充。
+> **契约与风险**：录音流由音频服务管理，插件不枚举/筛选设备、不保存设备 ID；PulseAudio `dev=nullptr`、原生 PipeWire 无显式 target，尊重系统默认或该应用的设备偏好（见 [ADR-0004](adr/ADR-0004-system-managed-capture-routing.md)）。`Pause()` 禁止新的应用帧进入识别链路，并在停止 VAD/dispatcher 后取消当前会话；但已上传到服务端的 ASR/LLM 请求无法撤回。PulseAudio 已改用 `libpulse` 异步 `pa_threaded_mainloop` + `pa_stream`（issue #95），建连受 2s 超时约束，`Stop()` 在 mainloop 锁内注销回调并断流后通过 `pa_threaded_mainloop_stop()` 立即打断 `poll()` 有界退出（设备挂起/服务静默场景 < 200ms），不依赖阻塞读线程、不跨线程 free（PR #17）。2026-10-13 用户确认 XFCE 双麦与音频管理器切换通过，其他桌面/未确认的采集后端及完整生命周期现场验收仍待补充。
 
 ### 结果过滤机制
 
@@ -241,7 +241,7 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
 | 失焦后回焦 | 复用保留录音流恢复识别，清空旧应用缓存与在途结果 |
 | 显式切换其他输入法 / 更改输入法组 / 退出 | `Stop()` 释放录音流 |
 | 在途 ASR/LLM 请求 | 取消只作用于尚未完成的本地请求；已上传服务端的请求无法撤回，200ms 不是可靠隐私上界 |
-| PulseAudio 读取阻塞（设备挂起/服务断开） | 既有缺陷：`pa_simple_read` 同步阻塞使 `Stop()` 的 `join` 可能阻塞主线程；由 issue #95（CAPTURE-54-001）跟踪，不承诺可靠停止上界 |
+| PulseAudio 设备挂起/服务无响应（#95） | 使用 `libpulse` 异步 `pa_threaded_mainloop` + `pa_stream`：建连受 2s 超时约束，超时清理并返回 `false` 回退 PipeWire；运行中 `Stop()` 在 mainloop 锁内注销回调、断流/断连后 `pa_threaded_mainloop_stop()` 立即打断 `poll()` 有界退出（< 200ms），不阻塞主线程且不跨线程 free（PR #17）；服务端断开时 `IsRunning()` 立即变 `false`，下次激活自动重建 |
 | ASR HTTP 请求失败 | 错误回调 + 一次空 final；该段按 `isError` 终态交付：清空候选栏并提示「语音识别失败」，继续监听下一段 |
 | ASR API Key 未配置 | 四个云端引擎 `Init` 均无条件返回 true，不会出现 `ASR init failed` / 保留旧引擎。`mistral`、`volcengine` 与 `openai` 的 `apiMode=realtime` 在**会话构造期**发现缺凭据：置 `finished` + 错误日志 + 一次空 final（此时工厂尚未安装结果回调，空 final 通常丢失）；分发线程见 `already finished` 即 `SkipUtterance()` 跳过该段，故通常只有 `ASR error: ...` 日志、无「语音识别失败」提示（CRASH-ASR-002 已知缺陷）。`openai` 的 whisper/chat 不检查 Key，照常发请求（不带 `Authorization`），由服务端拒绝后按 HTTP 失败处理，该段提示「语音识别失败」 |
 | 本地模型缺失、类型不符或文件校验失败 | 加载失败并显示状态；同一后端重载可保留旧引擎，云端切本地失败不回退云端 |
@@ -272,7 +272,7 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
 fcitx5-voice-input
 ├── fcitx5                      # 输入法框架
 ├── pipewire-0.3                # PipeWire 音频捕获 (fallback，运行时 dlopen)
-├── libpulse-simple             # PulseAudio 音频捕获 (优先，运行时 dlopen)
+├── libpulse                    # PulseAudio 音频捕获 (优先，异步 mainloop，运行时 dlopen)
 ├── jsoncpp                     # JSON 解析
 ├── libcurl                     # HTTP/WebSocket 客户端（ASR 必需，>= 7.86.0）
 ├── zlib                        # Gzip 压缩（火山引擎后端必需）
@@ -284,7 +284,7 @@ fcitx5-voice-input
 
 > 本地模型管理界面另需 Qt 5/6 Widgets+DBus 与 Fcitx5 Qt WidgetsAddons；它是独立配置插件，addon 本体不依赖 Qt。
 
-> 录音库（libpulse-simple/libpipewire）**不链接**（无 DT_NEEDED）：各 capture 后端在 Start 时 dlopen + dlsym 函数指针表延迟加载，库缺失/soname 变更/符号不完整时优雅降级，addon 本体不受影响（详见 PR #20：Arch 构建 `-z,now` 兼容）。
+> 录音库（libpulse/libpipewire）**不链接**（无 DT_NEEDED）：各 capture 后端在 Start 时 dlopen + dlsym 函数指针表延迟加载，库缺失/soname 变更/符号不完整时优雅降级，addon 本体不受影响（详见 PR #20：Arch 构建 `-z,now` 兼容）。
 
 ### 构建选项
 

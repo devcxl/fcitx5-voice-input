@@ -63,7 +63,7 @@ change_type: feature
 | R-1 | 切换至 Voice Input 输入法时 SHALL 自动启动音频捕获与识别管道，无需任何按键操作 | Must | 核心产品定位——免按即说 |
 | R-2 | 音频捕获 SHALL 优先尝试 PulseAudio，失败时 MUST 自动回退到 PipeWire 直连 | Must | PulseAudio 为兼容基线，PipeWire 桌面可降级直连避免依赖 pipewire-pulse |
 | R-3 | 音频格式 MUST 统一为 16kHz / mono / int16 / 512 samples(32ms) 窗口 | Must | 各环节（捕获/VAD/ASR）格式契约 |
-| R-4 | 运行时音频库（libpulse-simple / libpipewire）MUST 采用 `dlopen` 延迟加载，不产生链接期依赖 | Must | 系统音频库升级/soname 变化不影响已安装 addon |
+| R-4 | 运行时音频库（libpulse / libpipewire）MUST 采用 `dlopen` 延迟加载，不产生链接期依赖 | Must | 系统音频库升级/soname 变化不影响已安装 addon |
 | R-5 | VAD SHALL 使用 Silero ONNX 模型对每帧输出语音概率，并基于 Idle/Speaking 状态机判定说话起止 | Must | 说话分段是自动上屏的前提 |
 | R-6 | VAD 判定开始说话时 MUST 附带 pre-roll 前摇音频（默认 300ms，可配置 0-1000ms） | Must | 避免语音起始被截断，保证转写完整 |
 | R-7 | 检测到静音超过阈值（默认 800ms，可配置）或说话超过最长时长（默认 30s）SHALL 结束当前分段并提交 ASR | Must | 自动分段提交的判定依据 |
@@ -144,8 +144,8 @@ change_type: feature
 
 # Dependencies and Constraints
 
-- **构建依赖**：fcitx5（≥5.0.21）开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`）、gettext（`msgfmt`，必需）、jsoncpp、libcurl（≥7.86.0，WS 要求）、zlib、OpenSSL（Crypto，本地模型校验）、onnxruntime（Silero VAD）、`libpulse-simple`（必需采集基线）；PipeWire（`pipewire-0.3`）可选，仅作直连回退。本地 ASR 由 `third_party/sherpa-onnx` 子模块内嵌编译（`ENABLE_SHERPA_ONNX`，默认 `ON`），也可通过 `SHERPA_ONNX_ROOT` 指向系统库；模型安装器另需 `libarchive`，Qt 模型管理界面（`ENABLE_MODEL_MANAGER_GUI`，默认 `ON`）另需 Qt5/Qt6 Widgets+DBus 与对应版本 Fcitx5 Qt WidgetsAddons。
-- **运行时依赖（dlopen）**：libpulse-simple / libpipewire 运行期按候选 soname 加载，库缺失时优雅降级。
+- **构建依赖**：fcitx5（≥5.0.21）开发包（Debian/Ubuntu `libfcitx5core-dev`，Fedora/openSUSE `fcitx5-devel`）、gettext（`msgfmt`，必需）、jsoncpp、libcurl（≥7.86.0，WS 要求）、zlib、OpenSSL（Crypto，本地模型校验）、onnxruntime（Silero VAD）、`libpulse`（必需采集基线）；PipeWire（`pipewire-0.3`）可选，仅作直连回退。本地 ASR 由 `third_party/sherpa-onnx` 子模块内嵌编译（`ENABLE_SHERPA_ONNX`，默认 `ON`），也可通过 `SHERPA_ONNX_ROOT` 指向系统库；模型安装器另需 `libarchive`，Qt 模型管理界面（`ENABLE_MODEL_MANAGER_GUI`，默认 `ON`）另需 Qt5/Qt6 Widgets+DBus 与对应版本 Fcitx5 Qt WidgetsAddons。
+- **运行时依赖（dlopen）**：libpulse / libpipewire 运行期按候选 soname 加载，库缺失时优雅降级。
 - **Silero VAD 模型**：`silero_vad.onnx` 需随包分发至 `VOICE_INPUT_MODEL_DIR`，模型缺失时管道启动失败并回滚捕获。
 - **Fcitx5 集成**：addon 为 `OnDemand=True` 共享库，必须保持主线程渲染/事件处理不被阻塞。
 - **网络服务可用性**：云 ASR/LLM 依赖外部服务，需用户自行配置有效凭据与网络。
