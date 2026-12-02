@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <utility>
 
 #include "asr_session.h"
 
@@ -127,6 +128,33 @@ protected:
         }
         sessions_.erase(oldest);
         return sessionId;
+    }
+
+    /// 会话创建与登记的公共流程：容量裁剪 → 分配 id → 构造（锁外）→ 登记回调与弱引用。
+    ///
+    /// 构造不持 sessionsMutex_：会话构造可能同步触发错误/结果回调（如凭据缺失），
+    /// 持锁回调若重入 CancelAllSessions 会自锁。容量裁剪与 id 分配仍在同一临界区，
+    /// 并发 StartSession 的容量判定语义不变。
+    /// factory 返回 nullptr（如本地模型未加载）时不登记会话，仍返回已裁剪的旧会话 id。
+    template <typename SessionFactory>
+    AsrSessionStart StartSessionWith(SessionFactory&& factory) {
+        uint64_t sid = 0;
+        std::optional<uint64_t> cancelledSessionId;
+        {
+            std::lock_guard<std::mutex> lock(sessionsMutex_);
+            cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
+            sid = NextSessionId();
+        }
+
+        auto session = factory(sid);
+        if (!session) return {nullptr, cancelledSessionId};
+
+        session->SetResultCallback(resultCb_);
+        {
+            std::lock_guard<std::mutex> lock(sessionsMutex_);
+            sessions_[sid] = session;
+        }
+        return {std::move(session), cancelledSessionId};
     }
 
     AsrSession::ResultCallback resultCb_;

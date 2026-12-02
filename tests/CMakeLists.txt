@@ -211,6 +211,10 @@ add_executable(realtime_terminal_state_test
 
 target_include_directories(realtime_terminal_state_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+)
+target_link_libraries(realtime_terminal_state_test PRIVATE
+    ${FCITX5_LIBRARIES}
 )
 
 add_test(NAME realtime_terminal_state_test

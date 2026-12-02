@@ -274,6 +274,8 @@ set(ADDON_HEADERS
     src/addon/vad/silero_vad.h
     src/addon/asr/asr_engine.h
     src/addon/asr/asr_session.h
+    src/addon/asr/batch_asr_session.h
+    src/addon/asr/streaming_asr_session.h
     src/addon/asr/session_reaper.h
     src/addon/pipeline/ordered_result_buffer.h
     src/addon/pipeline/result_coordinator.h
@@ -287,6 +289,7 @@ set(ADDON_HEADERS
     src/addon/asr/sherpa_offline_asr.h
     src/addon/llm/llm_client.h
     src/addon/pipeline/pipeline.h
+    src/addon/backend_registry.h
     src/addon/utils/audio_buffer.h
     src/addon/utils/pcm_convert.h
     src/addon/utils/timing.h
@@ -296,6 +299,7 @@ set(ADDON_HEADERS
     src/addon/asr/utils/multipart_form.h
     src/addon/asr/utils/text_utils.h
     src/addon/asr/utils/wav_encoder.h
+    src/addon/asr/utils/ws_connect.h
     src/addon/asr/utils/sherpa_paths.h
     src/addon/asr/utils/chat_asr_request.h
 )

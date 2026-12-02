@@ -1,9 +1,6 @@
 #include "openai_asr.h"
 
-#include <chrono>
 #include <ctime>
-#include <mutex>
-#include <thread>
 
 #include <curl/curl.h>
 #include <fcitx-utils/log.h>
@@ -16,18 +13,14 @@
 #include "utils/text_utils.h"
 #include "utils/wav_encoder.h"
 
-using namespace std::chrono_literals;
-
 namespace fcitx {
 
 // ── OpenaiAsrSession ─────────────────────────────────────────
 
 OpenaiAsrSession::OpenaiAsrSession(const AsrEngine::Config& config,
                                    AsrSession::ErrorCallback errorCb,
-                                   uint64_t sessionId) {
-    state_->sessionId = sessionId;
-    errorCb_ = std::move(errorCb);
-
+                                   uint64_t sessionId)
+    : BatchAsrSession(std::move(errorCb), sessionId, "[voice-input:openai]") {
     apiEndpoint_ = config.apiEndpoint;
     apiKey_ = config.apiKey;
     modelName_ = config.modelName.empty() ? "whisper-1" : config.modelName;
@@ -40,61 +33,7 @@ OpenaiAsrSession::OpenaiAsrSession(const AsrEngine::Config& config,
                  << " model=" << modelName_;
 }
 
-void OpenaiAsrSession::StartWorker() {
-    // OpenAI doesn't start the worker until End()
-}
-
-OpenaiAsrSession::~OpenaiAsrSession() {
-    Cancel();
-    JoinWithTimeout(5s);
-}
-
-void OpenaiAsrSession::FeedAudio(const float* pcm, size_t frames) {
-    if (state_->cancelled) return;
-    std::lock_guard<std::mutex> lock(bufferMutex_);
-    pcmBuffer_.insert(pcmBuffer_.end(), pcm, pcm + frames);
-}
-
-void OpenaiAsrSession::End() {
-    state_->finished = true;
-    std::vector<float> buffer;
-    {
-        std::lock_guard<std::mutex> lock(bufferMutex_);
-        if (pcmBuffer_.empty()) return;
-        buffer.swap(pcmBuffer_);
-    }
-    // 用 shared_from_this 保活会话：worker 线程可能因慢网络在 JoinWithTimeout
-    // 超时后被 detach，此时会话对象仍必须存活，否则成员访问构成 use-after-free。
-    auto self = std::static_pointer_cast<OpenaiAsrSession>(shared_from_this());
-    state_->workerDone.store(false, std::memory_order_release);
-    workerThread_ = std::make_unique<std::thread>(
-        [self, buf = std::move(buffer)]() mutable {
-            self->TranscribeWorker(std::move(buf));
-            self->state_->workerDone.store(true, std::memory_order_release);
-        });
-}
-
-void OpenaiAsrSession::Cancel() {
-    state_->cancelled = true;
-}
-
-void OpenaiAsrSession::JoinWithTimeout(std::chrono::milliseconds timeout) {
-    if (workerThread_ && workerThread_->joinable()) {
-        if (workerThread_->get_id() == std::this_thread::get_id()) {
-            // worker 持有最后一个会话引用时，析构会在自身线程执行，不能 join 自身。
-            workerThread_->detach();
-        } else if (WaitForWorkerCompletion(state_->workerDone, timeout)) {
-            workerThread_->join();
-        } else {
-            FCITX_WARN() << "[voice-input:openai] Join timeout session="
-                         << state_->sessionId;
-            workerThread_->detach();
-        }
-    }
-    workerThread_.reset();
-}
-
-void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
+void OpenaiAsrSession::Transcribe(std::vector<float> pcm) {
     auto state = state_; // capture shared_ptr
 
     // Build WAV
@@ -252,23 +191,9 @@ bool OpenaiAsrEngine::Init(const Config& config) {
 }
 
 AsrSessionStart OpenaiAsrEngine::StartSession() {
-    uint64_t sid;
-    std::optional<uint64_t> cancelledSessionId;
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
-        sid = NextSessionId();
-    }
-
-    auto session = std::make_shared<OpenaiAsrSession>(
-        config_, errorCb_, sid);
-    session->SetResultCallback(resultCb_);
-
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        sessions_[sid] = session;
-    }
-    return {std::move(session), cancelledSessionId};
+    return StartSessionWith([this](uint64_t sid) {
+        return std::make_shared<OpenaiAsrSession>(config_, errorCb_, sid);
+    });
 }
 
 } // namespace fcitx

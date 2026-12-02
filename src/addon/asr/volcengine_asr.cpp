@@ -8,9 +8,9 @@
 #include <fcitx-utils/log.h>
 
 #include "protocol/volcengine_protocol.h"
-#include "utils/asr_worker_boundary.h"
 #include "utils/curl_resources.h"
 #include "utils/pcm_convert.h"
+#include "utils/ws_connect.h"
 #include "utils/ws_frame_receiver.h"
 #include "utils/ws_frame_sender.h"
 
@@ -50,25 +50,14 @@ RecvStatus ReceiveWebSocketFrame(CURL* curl, WsFrameReceiver& receiver,
     return RecvStatus::Error;
 }
 
-void CloseWebSocket(CURL* curl) {
-    if (!curl) return;
-    size_t sent = 0;
-    CURLcode res = curl_ws_send(curl, "", 0, &sent, 0, CURLWS_CLOSE);
-    if (res != CURLE_OK)
-        FCITX_WARN() << "[voice-input:volcengine] WS close failed: " << curl_easy_strerror(res);
-}
-
 } // namespace
 
 // ── VolcengineAsrSession ──────────────────────────────────────
 
 VolcengineAsrSession::VolcengineAsrSession(const AsrEngine::Config& config,
                                            AsrSession::ErrorCallback errorCb,
-                                           uint64_t sessionId) {
-    state_->sessionId = sessionId;
-    errorCb_ = std::move(errorCb);
-    audioChunks_ = std::make_shared<ThreadSafeQueue<std::vector<int16_t>>>(512);
-
+                                           uint64_t sessionId)
+    : QueuedStreamingAsrSession(std::move(errorCb), sessionId, kLogTag) {
     endpoint_ = config.apiEndpoint.empty()
                     ? "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async"
                     : config.apiEndpoint;
@@ -104,60 +93,6 @@ VolcengineAsrSession::VolcengineAsrSession(const AsrEngine::Config& config,
                  << " apiKey=" << MaskSecret(apiKey_)
                  << " appKey=" << MaskSecret(appKey_)
                  << " accessKey=" << MaskSecret(accessKey_);
-}
-
-VolcengineAsrSession::~VolcengineAsrSession() {
-    Cancel();
-    JoinWithTimeout(5s);
-}
-
-void VolcengineAsrSession::StartWorker() {
-    if (!state_->finished && !workerThread_) {
-        auto self = std::static_pointer_cast<VolcengineAsrSession>(shared_from_this());
-        state_->workerDone.store(false, std::memory_order_release);
-        workerThread_ = std::make_unique<std::thread>([self]() {
-            RunAsrWorker(*self->state_, kLogTag, self->errorCb_,
-                         [self] { self->WorkerLoop(); },
-                         [self] { self->PublishFinal({}); });
-        });
-    }
-}
-
-void VolcengineAsrSession::FeedAudio(const float* pcm, size_t frames) {
-    if (state_->cancelled || state_->finished) return;
-    if (!audioChunks_) return;
-    std::vector<int16_t> chunk(frames);
-    for (size_t i = 0; i < frames; ++i) {
-        chunk[i] = FloatToInt16(pcm[i]);
-    }
-    audioChunks_->Push(std::move(chunk));
-}
-
-void VolcengineAsrSession::End() {
-    endBudget_.Arm();
-    state_->finished = true;
-    if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
-}
-
-void VolcengineAsrSession::Cancel() {
-    state_->cancelled = true;
-    if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
-}
-
-void VolcengineAsrSession::JoinWithTimeout(std::chrono::milliseconds timeout) {
-    if (workerThread_ && workerThread_->joinable()) {
-        if (workerThread_->get_id() == std::this_thread::get_id()) {
-            // worker 持有最后一个会话引用时，析构会在自身线程执行，不能 join 自身。
-            workerThread_->detach();
-        } else if (WaitForWorkerCompletion(state_->workerDone, timeout)) {
-            workerThread_->join();
-        } else {
-            FCITX_WARN() << "[voice-input:volcengine] Join timeout session="
-                         << state_->sessionId;
-            workerThread_->detach();
-        }
-    }
-    workerThread_.reset();
 }
 
 void VolcengineAsrSession::WorkerLoop() {
@@ -204,18 +139,9 @@ void VolcengineAsrSession::WorkerLoop() {
         return;
     }
 
-    curl_easy_setopt(curl, CURLOPT_URL, endpoint_.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.Get());
-    curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
     // 建连也响应 finished：End() 后重试连接没有意义，应立即交出终态
     connectAbort_ = WsAbort::CancelOrFinished(state_->cancelled, state_->finished);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, WsAbortProgressCallback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &connectAbort_);
+    ConfigureWsConnect(curl, endpoint_.c_str(), headers.Get(), connectAbort_);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION,
                      +[](char* buf, size_t s, size_t n, void* u) noexcept -> size_t {
                          try {
@@ -258,7 +184,7 @@ void VolcengineAsrSession::WorkerLoop() {
     if (compressedRequest.empty()) {
         reportError("Failed to gzip request");
         PublishFinal({});
-        CloseWebSocket(curl);
+        CloseWebSocket(curl, kLogTag);
         return;
     }
 
@@ -363,7 +289,7 @@ void VolcengineAsrSession::WorkerLoop() {
         }
     }
 
-    CloseWebSocket(curl);
+    CloseWebSocket(curl, kLogTag);
     connection.reset();
 
     if (state_->cancelled) {
@@ -389,22 +315,9 @@ bool VolcengineAsrEngine::Init(const Config& config) {
 }
 
 AsrSessionStart VolcengineAsrEngine::StartSession() {
-    uint64_t sid;
-    std::optional<uint64_t> cancelledSessionId;
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
-        sid = NextSessionId();
-    }
-
-    auto session = std::make_shared<VolcengineAsrSession>(config_, errorCb_, sid);
-    session->SetResultCallback(resultCb_);
-
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        sessions_[sid] = session;
-    }
-    return {std::move(session), cancelledSessionId};
+    return StartSessionWith([this](uint64_t sid) {
+        return std::make_shared<VolcengineAsrSession>(config_, errorCb_, sid);
+    });
 }
 
 } // namespace fcitx

@@ -8,9 +8,9 @@
 #include <fcitx-utils/log.h>
 
 #include "protocol/mistral_protocol.h"
-#include "utils/asr_worker_boundary.h"
 #include "utils/curl_resources.h"
 #include "utils/pcm_convert.h"
+#include "utils/ws_connect.h"
 #include "utils/ws_frame_receiver.h"
 #include "utils/ws_frame_sender.h"
 
@@ -38,21 +38,12 @@ bool PermanentHttpFailure(long status) {
     return status >= 300 && status < 500 && status != 408 && status != 429;
 }
 
-void CloseWebSocket(CURL* curl) {
-    size_t sent = 0;
-    const auto result = curl_ws_send(curl, "", 0, &sent, 0, CURLWS_CLOSE);
-    if (result != CURLE_OK)
-        FCITX_WARN() << kLogTag << " WS close failed: " << curl_easy_strerror(result);
-}
-
 } // namespace
 
 MistralAsrSession::MistralAsrSession(const AsrEngine::Config& config,
                                    AsrSession::ErrorCallback errorCb,
-                                   uint64_t sessionId) {
-    state_->sessionId = sessionId;
-    errorCb_ = std::move(errorCb);
-    audioChunks_ = std::make_shared<ThreadSafeQueue<std::vector<int16_t>>>(512);
+                                   uint64_t sessionId)
+    : QueuedStreamingAsrSession(std::move(errorCb), sessionId, kLogTag) {
     std::string base = config.apiEndpoint.empty() ? "https://api.mistral.ai/v1"
                                                  : config.apiEndpoint;
     if (base.starts_with("https://")) base.replace(0, 8, "wss://");
@@ -70,59 +61,6 @@ MistralAsrSession::MistralAsrSession(const AsrEngine::Config& config,
         if (errorCb_) errorCb_("Mistral API key not configured");
         if (resultCb_) resultCb_("", true, state_->sessionId);
     }
-}
-
-MistralAsrSession::~MistralAsrSession() {
-    Cancel();
-    JoinWithTimeout(5s);
-}
-
-void MistralAsrSession::StartWorker() {
-    if (!state_->finished && !workerThread_) {
-        auto self = std::static_pointer_cast<MistralAsrSession>(shared_from_this());
-        state_->workerDone.store(false, std::memory_order_release);
-        workerThread_ = std::make_unique<std::thread>([self]() {
-            RunAsrWorker(*self->state_, kLogTag, self->errorCb_,
-                         [self] { self->WorkerLoop(); },
-                         [self] { self->PublishFinal({}); });
-        });
-    }
-}
-
-void MistralAsrSession::FeedAudio(const float* pcm, size_t frames) {
-    if (state_->cancelled || state_->finished) return;
-    if (!audioChunks_) return;
-    std::vector<int16_t> chunk(frames);
-    for (size_t i = 0; i < frames; ++i) {
-        chunk[i] = FloatToInt16(pcm[i]);
-    }
-    audioChunks_->Push(std::move(chunk));
-}
-
-void MistralAsrSession::End() {
-    endBudget_.Arm();
-    state_->finished = true;
-    if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
-}
-
-void MistralAsrSession::Cancel() {
-    state_->cancelled = true;
-    if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
-}
-
-void MistralAsrSession::JoinWithTimeout(std::chrono::milliseconds timeout) {
-    if (workerThread_ && workerThread_->joinable()) {
-        if (workerThread_->get_id() == std::this_thread::get_id()) {
-            // The worker may own the last reference; never join itself.
-            workerThread_->detach();
-        } else if (WaitForWorkerCompletion(state_->workerDone, timeout)) {
-            workerThread_->join();
-        } else {
-            FCITX_WARN() << kLogTag << " Join timeout session=" << state_->sessionId;
-            workerThread_->detach();
-        }
-    }
-    workerThread_.reset();
 }
 
 void MistralAsrSession::WorkerLoop() {
@@ -153,17 +91,8 @@ void MistralAsrSession::WorkerLoop() {
             fail("Failed to allocate curl headers", previousTranscript);
             return;
         }
-        curl_easy_setopt(curl, CURLOPT_URL, endpoint_.c_str());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.Get());
-        curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-        curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         connectAbort_ = WsAbort::CancelOrFinished(state_->cancelled, state_->finished);
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, WsAbortProgressCallback);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &connectAbort_);
+        ConfigureWsConnect(curl, endpoint_.c_str(), headers.Get(), connectAbort_);
         const auto connectResult = curl_easy_perform(curl);
         long status = 0;
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
@@ -330,7 +259,7 @@ void MistralAsrSession::WorkerLoop() {
             if (!receive(20ms)) break;
             std::this_thread::sleep_for(5ms);
         }
-        CloseWebSocket(curl);
+        CloseWebSocket(curl, kLogTag);
         if (state_->cancelled || finalPublished_) return;
         if (!reconnectNeeded || state_->finished) {
             previousTranscript = transcript();
@@ -353,20 +282,9 @@ bool MistralAsrEngine::Init(const Config& config) {
 }
 
 AsrSessionStart MistralAsrEngine::StartSession() {
-    uint64_t sid;
-    std::optional<uint64_t> cancelledSessionId;
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
-        sid = NextSessionId();
-    }
-    auto session = std::make_shared<MistralAsrSession>(config_, errorCb_, sid);
-    session->SetResultCallback(resultCb_);
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        sessions_[sid] = session;
-    }
-    return {std::move(session), cancelledSessionId};
+    return StartSessionWith([this](uint64_t sid) {
+        return std::make_shared<MistralAsrSession>(config_, errorCb_, sid);
+    });
 }
 
 } // namespace fcitx
