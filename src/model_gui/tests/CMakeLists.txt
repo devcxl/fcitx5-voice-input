@@ -42,7 +42,9 @@ add_executable(model_gui_installer_runner_test
     installer_runner_test.cpp
     ${_model_gui_test_dir}/installer_protocol.cpp
     ${_model_gui_test_dir}/installer_runner.cpp
-    ${_model_gui_test_dir}/installer_runner.h)
+    ${_model_gui_test_dir}/installer_runner.h
+    ${_model_gui_test_dir}/qprocess_runner.cpp
+    ${_model_gui_test_dir}/qprocess_runner.h)
 set_target_properties(model_gui_installer_runner_test PROPERTIES AUTOMOC TRUE)
 target_include_directories(model_gui_installer_runner_test PRIVATE
     ${_model_gui_test_dir})
@@ -57,7 +59,9 @@ add_executable(model_gui_model_check_runner_test
     model_check_runner_test.cpp
     ${_model_gui_test_dir}/installer_protocol.cpp
     ${_model_gui_test_dir}/model_check_runner.cpp
-    ${_model_gui_test_dir}/model_check_runner.h)
+    ${_model_gui_test_dir}/model_check_runner.h
+    ${_model_gui_test_dir}/qprocess_runner.cpp
+    ${_model_gui_test_dir}/qprocess_runner.h)
 set_target_properties(model_gui_model_check_runner_test PROPERTIES AUTOMOC TRUE)
 target_include_directories(model_gui_model_check_runner_test PRIVATE
     ${_model_gui_test_dir})
@@ -80,6 +84,7 @@ if(TARGET voice-input-model-gui-qt6 AND TARGET Fcitx5Qt6::WidgetsAddons)
       ${_model_gui_test_dir}/model_manager_widget.cpp
       ${_model_gui_test_dir}/model_manager_widget_ui.cpp
       ${_model_gui_test_dir}/model_status.cpp
+      ${_model_gui_test_dir}/qprocess_runner.cpp
       ${_model_gui_test_dir}/status_text.cpp)
   # 包含 tests 源码目录与 model_gui 源码目录：共享源码的 include 解析不变。
   target_include_directories(model_gui_test_shared_objects PRIVATE
@@ -108,6 +113,7 @@ if(TARGET voice-input-model-gui-qt6 AND TARGET Fcitx5Qt6::WidgetsAddons)
       ${_model_gui_test_dir}/model_manager_widget.h
       ${_model_gui_test_dir}/model_check_runner.h
       ${_model_gui_test_dir}/model_status.h
+      ${_model_gui_test_dir}/qprocess_runner.h
       ${_model_gui_test_dir}/status_text.h
       $<TARGET_OBJECTS:model_gui_test_shared_objects>)
   set_target_properties(model_gui_plugin_test PROPERTIES AUTOMOC TRUE)
@@ -138,6 +144,7 @@ if(TARGET voice-input-model-gui-qt6 AND TARGET Fcitx5Qt6::WidgetsAddons)
         ${_model_gui_test_dir}/model_check_runner.h
         ${_model_gui_test_dir}/model_manager_widget.h
         ${_model_gui_test_dir}/model_status.h
+        ${_model_gui_test_dir}/qprocess_runner.h
         ${_model_gui_test_dir}/status_text.h
         $<TARGET_OBJECTS:model_gui_test_shared_objects>)
     set_target_properties(model_gui_poll_test PROPERTIES AUTOMOC TRUE)

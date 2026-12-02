@@ -69,6 +69,7 @@ set(_model_gui_sources
     model_manager_widget.cpp
     model_manager_widget_ui.cpp
     model_status.cpp
+    qprocess_runner.cpp
     status_text.cpp
     plugin.cpp)
 set(_model_gui_headers
@@ -80,6 +81,7 @@ set(_model_gui_headers
     model_kind.h
     model_manager_widget.h
     model_status.h
+    qprocess_runner.h
     status_text.h
     plugin.h
     model_gui.json)
