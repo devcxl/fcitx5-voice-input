@@ -64,7 +64,8 @@ public:
         std::string accessKey;
         std::string resourceId;
         int chunkMs = 200;
-        bool enableItN = true;
+        /// ITN 开关。与 OpenAI 的 enableItn 只差大小写，故加后端前缀避免混淆。
+        bool volcengineEnableItn = true;
         bool enablePunc = true;
         bool enableDdc = false;
         bool enableNonstream = true;

@@ -151,16 +151,6 @@ inline std::string MaskSecret(const std::string& secret) {
     return secret.substr(0, 6) + "..." + secret.substr(secret.size() - 4);
 }
 
-inline std::string ExtractHeaderValue(const std::string& headers, const std::string& name) {
-    size_t pos = headers.find(name);
-    if (pos == std::string::npos) return "";
-    pos += name.size();
-    while (pos < headers.size() && headers[pos] == ' ') ++pos;
-    size_t end = headers.find("\r\n", pos);
-    if (end == std::string::npos) end = headers.find('\n', pos);
-    return headers.substr(pos, end == std::string::npos ? end : end - pos);
-}
-
 inline bool ParseServerMessage(const std::vector<uint8_t>& frame, ServerMessage& msg) {
     if (frame.size() < 8) return false;
     uint8_t version = frame[0] >> 4;

@@ -12,14 +12,13 @@
 #endif
 #include "llm/llm_client.h"
 #include "utils/pcm_convert.h"
+#include "utils/timing.h"
 
 using namespace std::chrono_literals;
 
 namespace fcitx {
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
 
 // Init 与 SetConfig 共用的 VAD 参数映射；两者必须保持一致。
 VADWorker::Config MakeVadConfig(const VoiceInputConfig& config) {
@@ -33,10 +32,6 @@ VADWorker::Config MakeVadConfig(const VoiceInputConfig& config) {
     vadConfig.minSpeechMs = config.minSpeechMs.value();
     vadConfig.maxSpeechMs = config.maxSpeechMs.value();
     return vadConfig;
-}
-
-auto Milliseconds(Clock::time_point start, Clock::time_point end = Clock::now()) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
 }
 
 bool StartCaptureWithTiming(AudioCapture& capture) {

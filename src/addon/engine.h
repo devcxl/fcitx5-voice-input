@@ -28,6 +28,11 @@ inline bool IsLlmPostProcessingEnabled(const OpenAIAsrConfig& config) {
     return config.llmEnabled.value() && !config.llmModel.value().empty();
 }
 
+/// 语音输入状态栏文案的唯一来源。_() 保留在定义处供 gettext 提取；
+/// 每次调用才翻译（静态初始化早于 registerDomain）。
+const char* ReadyStatusText();
+const char* AsrFailedStatusText();
+
 class VoiceInputEngine : public InputMethodEngineV2 {
 public:
     VoiceInputEngine(Instance* instance);
@@ -62,6 +67,11 @@ private:
     void ClearUI();
     void DeactivateContext(bool keepCapture);
     void SetStatus(const std::string& text);
+    // 输入面板 UI 序列（engine_results.cpp）：状态栏文案与 pending 转写状态
+    // 由调用点维护，不做更上层的 UI 抽象。
+    void ShowPreedit(InputContext* ic, const std::string& text);
+    void CommitText(InputContext* ic, const std::string& text);
+    void ResetInputPanel(InputContext* ic);
 
     // 后端构造与切换（engine_backend.cpp）。全部只在主线程调用。
     AsrBackendSnapshot SnapshotActiveAsrBackend() const;

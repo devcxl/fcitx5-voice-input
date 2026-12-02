@@ -1,7 +1,10 @@
 #include "engine_backend.h"
 
+#include <cctype>
+#include <memory>
 #include <utility>
 
+#include <curl/curl.h>
 #include <fcitx-utils/log.h>
 
 #include "asr/deepseek_asr.h"
@@ -18,22 +21,40 @@ namespace fcitx {
 
 namespace {
 
-
 // 端点走明文协议且非本机回环时，API Key 将明文传输，给出醒目警告。
+// 解析交给 libcurl URL API：只有 scheme 为 http/ws 且 host 不是回环地址才告警；
+// https/wss、空串与无法解析的端点和现状一致（不告警）。
 bool EndpointUsesPlaintext(const std::string& endpoint) {
     if (endpoint.empty()) return false;
-    if (endpoint.rfind("https://", 0) == 0 || endpoint.rfind("wss://", 0) == 0)
-        return false;
-    if (endpoint.rfind("http://", 0) == 0 || endpoint.rfind("ws://", 0) == 0) {
-        if (endpoint.find("localhost") != std::string::npos ||
-            endpoint.find("127.0.0.1") != std::string::npos ||
-            endpoint.find("[::1]") != std::string::npos)
-            return false;
-        return true;
-    }
-    return false;
-}
 
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> url(curl_url(),
+                                                            &curl_url_cleanup);
+    if (!url) return false;
+    if (curl_url_set(url.get(), CURLUPART_URL, endpoint.c_str(), 0) != CURLUE_OK)
+        return false;
+
+    // curl_url_get 输出的字符串归调用方（curl_free）所有，逐个部件即时释放。
+    auto getPart = [&url](CURLUPart part) {
+        char* value = nullptr;
+        if (curl_url_get(url.get(), part, &value, 0) != CURLUE_OK || !value)
+            return std::string();
+        std::unique_ptr<char, decltype(&curl_free)> owned(value, &curl_free);
+        return std::string(owned.get());
+    };
+
+    const std::string scheme = getPart(CURLUPART_SCHEME);
+    if (scheme != "http" && scheme != "ws") return false;
+
+    std::string host = getPart(CURLUPART_HOST);
+    // 回环判断：IPv6 字面量在 host 部件里带方括号，主机名大小写不敏感。
+    if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+        host = host.substr(1, host.size() - 2);
+    for (char& c : host) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return !host.empty() && host != "localhost" && host != "127.0.0.1" &&
+           host != "::1";
+}
 
 } // namespace
 
@@ -114,7 +135,7 @@ AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
         cfg.resourceId = *volcengineConfig_.resourceId;
         cfg.modelName = "bigmodel";
         cfg.chunkMs = *volcengineConfig_.chunkMs;
-        cfg.enableItN = *volcengineConfig_.enableITN;
+        cfg.volcengineEnableItn = *volcengineConfig_.enableITN;
         cfg.enablePunc = *volcengineConfig_.enablePunc;
         cfg.enableDdc = *volcengineConfig_.enableDDC;
         cfg.enableNonstream = *volcengineConfig_.enableNonstream;
@@ -270,7 +291,7 @@ void VoiceInputEngine::ApplyPreparedAsrBackend(
             // 没有可用引擎：明确失败，也不回退云端。
             DropAsrEngine();
             UpdateModelStatus(backend, "failed", error);
-            SetStatus(_("语音识别失败"));
+            SetStatus(AsrFailedStatusText());
         } else {
             // 同一后端重载失败：保留旧引擎继续工作，状态明确标记失败。
             UpdateModelStatus(backend, "failed", error);
@@ -295,7 +316,8 @@ void VoiceInputEngine::ApplyPreparedAsrBackend(
         !pipeline_->IsRunning()) {
         pipeline_->Start();
     }
-    SetStatus(pipeline_->IsRunning() ? _("语音输入就绪") : _("语音识别失败"));
+    SetStatus(pipeline_->IsRunning() ? ReadyStatusText()
+                                     : AsrFailedStatusText());
 }
 
 void VoiceInputEngine::DropAsrEngine() {

@@ -1,4 +1,3 @@
-#include <chrono>
 #include <string>
 #include <sys/stat.h>
 
@@ -20,7 +19,6 @@
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
-#include <fcitx/text.h>
 #include <fcitx/instance.h>
 #include <fcitx/userinterface.h>
 
@@ -28,16 +26,11 @@
 
 #include "backend_registry.h"
 #include "llm/llm_client.h"
+#include "utils/timing.h"
 
 namespace fcitx {
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
-
-auto Milliseconds(Clock::time_point start, Clock::time_point end = Clock::now()) {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
-}
 
 // 配置文件可能含 API Key 等敏感凭据，保存后收紧为仅所有者可读写。
 // 必须使用 PkgConfig 类型：readAsIni/safeSaveAsIni 默认写的就是
@@ -301,12 +294,12 @@ void VoiceInputEngine::activate(const InputMethodEntry& entry,
 
     statusText_.clear();
     if (pipeline_->IsRunning()) {
-        SetStatus(_("语音输入就绪"));
+        SetStatus(ReadyStatusText());
     } else if (asrPreparer_->IsPreparing()) {
         // 本地模型仍在后台准备：此处不是失败，完成时会自动启动 pipeline。
         SetStatus(_("本地模型加载中..."));
     } else {
-        SetStatus(_("语音识别失败"));
+        SetStatus(AsrFailedStatusText());
     }
     FCITX_DEBUG() << "[voice-input:timing] stage=engine.activate event=end init_ms="
                   << Milliseconds(start, initDone) << " pipeline_ms=" << Milliseconds(pipelineStart, pipelineDone)
@@ -358,10 +351,8 @@ void VoiceInputEngine::keyEvent(const InputMethodEntry& entry,
     // Commit pending preedit on any key press
     auto* ic = activeIc_.get();
     if (!pendingPreeditText_.empty() && ic && ic == keyEvent.inputContext()) {
-        ic->commitString(pendingPreeditText_);
-        ic->inputPanel().reset();
-        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-        SetStatus(_("语音输入就绪"));
+        CommitText(ic, pendingPreeditText_);
+        SetStatus(ReadyStatusText());
         pendingPreeditText_.clear();
         pendingPreeditUtteranceId_ = 0;
         FCITX_DEBUG() << "[voice-input] Preedit committed on keyEvent";
@@ -403,10 +394,10 @@ void VoiceInputEngine::ClearUI() {
     statusText_.clear();
     if (auto* ic = activeIc_.get()) {
         if (!pendingPreeditText_.empty()) {
-            ic->commitString(pendingPreeditText_);
+            CommitText(ic, pendingPreeditText_);
+        } else {
+            ResetInputPanel(ic);
         }
-        ic->inputPanel().reset();
-        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         ic->updateUserInterface(UserInterfaceComponent::StatusArea);
     }
     pendingPreeditText_.clear();

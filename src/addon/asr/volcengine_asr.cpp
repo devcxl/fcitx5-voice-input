@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <string>
+#include <string_view>
 #include <thread>
 
 #include <curl/curl.h>
@@ -23,6 +26,63 @@ constexpr int kVolcengineSampleRate = 16000;
 constexpr const char* kLogTag = "[voice-input:volcengine]";
 
 using namespace volcengine_protocol;
+
+// 只捕获首个 X-Tt-Logid 响应头：不累积整份响应头，非目标行零拷贝跳过。
+// libcurl 每次回调传入一条完整头行（含行尾，最长 CURL_MAX_HTTP_HEADER），
+// 因此无需跨回调拼接；异常不得跨越 C 回调 ABI，交由调用方按短写处理。
+struct LogIdCapture {
+    std::string value;
+    bool found = false;
+
+    size_t OnHeader(const char* data, size_t length) noexcept {
+        try {
+            if (!found) CaptureLines(data, length);
+        } catch (...) {
+            return 0;  // 短写让 curl 中止传输，异常不外泄
+        }
+        return length;
+    }
+
+private:
+    static char LowerAscii(char c) noexcept {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    }
+
+    void CaptureLines(const char* data, size_t length) {
+        constexpr std::string_view kName = "X-Tt-Logid";
+        size_t pos = 0;
+        while (pos < length && !found) {
+            const char* line = data + pos;
+            const char* newline = static_cast<const char*>(
+                std::memchr(line, '\n', length - pos));
+            const size_t segment =
+                newline ? static_cast<size_t>(newline - line) : length - pos;
+            size_t lineLength = segment;
+            // 回调行含终止符：\r\n 去掉 \r，裸 \n 已在切分时去掉。
+            while (lineLength > 0 && line[lineLength - 1] == '\r') --lineLength;
+
+            // 头名大小写不敏感；名字后必须紧跟冒号，避免匹配到其他头的值。
+            if (lineLength > kName.size() && line[kName.size()] == ':') {
+                bool matches = true;
+                for (size_t i = 0; i < kName.size(); ++i) {
+                    if (LowerAscii(line[i]) != LowerAscii(kName[i])) {
+                        matches = false;
+                        break;
+                    }
+                }
+                if (matches) {
+                    size_t valuePos = kName.size() + 1;
+                    while (valuePos < lineLength && line[valuePos] == ' ') ++valuePos;
+                    value.assign(line + valuePos, lineLength - valuePos);
+                    found = true;
+                }
+            }
+
+            if (!newline) return;
+            pos += segment + 1;
+        }
+    }
+};
 
 enum class RecvStatus { Ok, Again, Skipped, Closed, Error };
 
@@ -68,7 +128,7 @@ VolcengineAsrSession::VolcengineAsrSession(const AsrEngine::Config& config,
     resourceId_ = config.resourceId.empty() ? "volc.seedasr.sauc.duration" : config.resourceId;
     modelName_ = config.modelName.empty() ? "bigmodel" : config.modelName;
     chunkMs_ = std::clamp(config.chunkMs, 100, 200);
-    enableItN_ = config.enableItN;
+    enableItN_ = config.volcengineEnableItn;
     enablePunc_ = config.enablePunc;
     enableDdc_ = config.enableDdc;
     enableNonstream_ = config.enableNonstream;
@@ -108,7 +168,7 @@ void VolcengineAsrSession::WorkerLoop() {
 
     // curl cleanup may invoke its callbacks. Their state and headers must
     // outlive the handle, including exception unwinding before connect ends.
-    std::string responseHeaders;
+    LogIdCapture logIdCapture;
     CurlHeaders headers;
     CurlHandle connection(curl_easy_init());
     CURL* curl = connection.get();
@@ -144,16 +204,9 @@ void VolcengineAsrSession::WorkerLoop() {
     ConfigureWsConnect(curl, endpoint_.c_str(), headers.Get(), connectAbort_);
     curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION,
                      +[](char* buf, size_t s, size_t n, void* u) noexcept -> size_t {
-                         try {
-                             static_cast<std::string*>(u)->append(buf, s * n);
-                             return s * n;
-                         } catch (...) {
-                             // Return a short write so curl reports an error;
-                             // no C++ exception may cross its C callback ABI.
-                             return 0;
-                         }
+                         return static_cast<LogIdCapture*>(u)->OnHeader(buf, s * n);
                      });
-    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &responseHeaders);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &logIdCapture);
 
     CURLcode connectResult = curl_easy_perform(curl);
 
@@ -175,7 +228,7 @@ void VolcengineAsrSession::WorkerLoop() {
         return;
     }
 
-    std::string logId = ExtractHeaderValue(responseHeaders, "X-Tt-Logid:");
+    const std::string& logId = logIdCapture.value;
     FCITX_INFO() << "[voice-input:volcengine] WS connected session=" << sid << " logId=" << logId;
 
     // Send full client request
