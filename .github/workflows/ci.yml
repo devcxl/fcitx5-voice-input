@@ -19,97 +19,17 @@ permissions:
   contents: read
 
 jobs:
-  # 多发行版容器矩阵：每个发行版在原生容器内构建原生包（deb/rpm）。
-  # onnxruntime 策略：system=发行版系统包（依赖随包声明，dpkg-shlibdeps 自动计算），
-  # download=upstream release 预编译包（Ubuntu 24.04/Debian 12 仓库无此包）。
+  # 6 发行版容器矩阵 + 硬化加载校验，承载于可复用工作流 build-matrix.yml，
+  # 与 release.yml 共用同一份定义（避免两份矩阵漂移）。
   build:
-    name: build (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    container: ${{ matrix.container }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: ubuntu-24.04
-            container: ubuntu:24.04
-            onnx: download
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: ubuntu-26.04
-            container: ubuntu:26.04
-            onnx: system
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: debian-12
-            container: debian:12
-            onnx: download
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: debian-13
-            container: debian:13
-            onnx: system
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: fedora-44
-            container: fedora:44
-            onnx: system
-            cpack: RPM
-            git_cmd: dnf install -y git
-          - name: opensuse-tumbleweed
-            container: opensuse/tumbleweed
-            onnx: system
-            cpack: RPM
-            git_cmd: zypper --non-interactive --gpg-auto-import-keys refresh && zypper --non-interactive install -y git
-    steps:
-      # 最小容器镜像不带 git，checkout 需要；同时为 actions/checkout 的
-      # submodules 支持提供 git（REST 回退不支持 submodules）
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: ${{ matrix.git_cmd }}
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/build
-        with:
-          distro: ${{ matrix.name }}
-          onnx_strategy: ${{ matrix.onnx }}
-          cpack_generator: ${{ matrix.cpack }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ matrix.name }}
-          path: |
-            *.deb
-            *.rpm
-          if-no-files-found: error
-          retention-days: 1
-
-  # 链接校验（nm/readelf/dlopen smoke）只跑一次，矩阵内不重复。
-  verify:
-    name: verify hardened addon loading
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: apt-get update -qq && apt-get install -y -qq git
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/build
-        with:
-          distro: ubuntu-24.04
-          onnx_strategy: download
-          run_verify: "true"
+    name: build matrix + verify
+    uses: ./.github/workflows/build-matrix.yml
 
   # 单元/集成测试：Ubuntu 24.04 的系统 libcurl 8.5 未编译 WebSocket 支持
   # （`curl -V` 的 Protocols 无 ws），流式后端在该平台不可用；因此测试跑在
   # 具备 WS 的发行版（ubuntu-26.04）上，避免协议级用例被永久跳过。
-  # 只构建与测试，不打包（打包由上面的 build 矩阵负责）。
+  # 复用 build action：同一份 bootstrap/configure/compile/ctest 逻辑，只构建与
+  # 测试、不打包（打包由上面的 build 矩阵负责）。
   tests:
     name: unit & integration tests
     runs-on: ubuntu-latest
@@ -123,27 +43,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Bootstrap ubuntu-26.04
-        shell: bash
-        env:
-          ONNX_STRATEGY: system
-        run: bash "${GITHUB_WORKSPACE}/.github/actions/build/distro/ubuntu-26.04.sh"
-
-      - name: Configure
-        shell: bash
-        run: >-
-          cmake -B build
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_INSTALL_PREFIX=/usr
-          -DBUILD_TESTS=ON
-
-      - name: Compile
-        shell: bash
-        run: cmake --build build -j"$(nproc)"
-
-      - name: Run tests
-        shell: bash
-        run: ctest --test-dir build --output-on-failure
+      - uses: ./.github/actions/build
+        with:
+          distro: ubuntu-26.04
+          onnx_strategy: system
+          build_tests: "true"
+          package: "false"
 
   # 回归防护：PulseAudio 是必需基线，PipeWire 为可选回退，
   # 确保缺失 PipeWire 时仍能构建，且产物不引用 PipeWire 符号。
@@ -169,4 +74,3 @@ jobs:
             exit 1
           fi
           echo "OK: PipeWire backend excluded, PulseAudio only"
-

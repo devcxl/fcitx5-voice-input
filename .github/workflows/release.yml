@@ -16,92 +16,17 @@ permissions:
   contents: write
 
 jobs:
-  # 与 ci.yml 相同的构建矩阵（构建逻辑共用 .github/actions/build）
+  # 与 ci.yml 共用同一构建矩阵 + 硬化加载校验（.github/workflows/build-matrix.yml）。
+  # permissions 由本工作流顶层继承（contents: write）。
   build:
-    name: build (${{ matrix.name }})
-    runs-on: ubuntu-latest
-    container: ${{ matrix.container }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: ubuntu-24.04
-            container: ubuntu:24.04
-            onnx: download
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: ubuntu-26.04
-            container: ubuntu:26.04
-            onnx: system
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: debian-12
-            container: debian:12
-            onnx: download
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: debian-13
-            container: debian:13
-            onnx: system
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: fedora-44
-            container: fedora:44
-            onnx: system
-            cpack: RPM
-            git_cmd: dnf install -y git
-          - name: opensuse-tumbleweed
-            container: opensuse/tumbleweed
-            onnx: system
-            cpack: RPM
-            git_cmd: zypper --non-interactive --gpg-auto-import-keys refresh && zypper --non-interactive install -y git
-    steps:
-      # 最小容器镜像不带 git，checkout 需要；同时为 actions/checkout 的
-      # submodules 支持提供 git（REST 回退不支持 submodules）
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: ${{ matrix.git_cmd }}
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/build
-        with:
-          distro: ${{ matrix.name }}
-          onnx_strategy: ${{ matrix.onnx }}
-          cpack_generator: ${{ matrix.cpack }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ matrix.name }}
-          path: |
-            *.deb
-            *.rpm
-          if-no-files-found: error
-
-  verify:
-    name: verify hardened addon loading
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: apt-get update -qq && apt-get install -y -qq git
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/build
-        with:
-          distro: ubuntu-24.04
-          onnx_strategy: download
-          run_verify: "true"
+    name: build matrix + verify
+    uses: ./.github/workflows/build-matrix.yml
+    with:
+      artifact_retention_days: 90   # release 产物保留与原先默认（90 天）一致
 
   release:
     name: Create draft release
-    needs: [build, verify]
+    needs: [build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v7

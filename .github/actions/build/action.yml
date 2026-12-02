@@ -33,6 +33,14 @@ inputs:
     description: Run the hardened addon loading verification (nm/readelf/dlopen smoke)
     required: false
     default: "false"
+  build_tests:
+    description: Configure with BUILD_TESTS=ON and run ctest (unit/integration tests)
+    required: false
+    default: "false"
+  package:
+    description: Run CPack packaging (set false for test-only builds)
+    required: false
+    default: "true"
 
 outputs:
   package_path:
@@ -105,13 +113,22 @@ runs:
       shell: bash
       run: echo "ONNXRUNTIME_ROOT=${{ runner.temp }}/onnxruntime-linux-x64-${{ inputs.onnx_version }}" >> "${GITHUB_ENV}"
 
+    # 单点导出运行时库路径：tests / verify / package 都依赖它，避免每步重复
+    # export。system 策略由发行版安装到默认搜索路径，无需设置。
+    - name: Export ONNX runtime library path
+      shell: bash
+      run: |
+        if [ -n "${ONNXRUNTIME_ROOT:-}" ]; then
+          echo "LD_LIBRARY_PATH=${ONNXRUNTIME_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
+        fi
+
     - name: Configure
       shell: bash
       run: >-
         cmake -B build
         -DCMAKE_BUILD_TYPE=${{ inputs.build_type }}
         -DCMAKE_INSTALL_PREFIX=/usr
-        -DBUILD_TESTS=${{ inputs.run_verify }}
+        -DBUILD_TESTS=${{ (inputs.build_tests == 'true' || inputs.run_verify == 'true') && 'ON' || 'OFF' }}
         -DONNXRUNTIME_ROOT="${ONNXRUNTIME_ROOT:-}"
         -DCMAKE_MODULE_LINKER_FLAGS="-Wl,-z,now"
         -DCPACK_DEBIAN_PACKAGE_DEPENDS="${CPACK_DEBIAN_PACKAGE_DEPENDS:-}"
@@ -124,13 +141,9 @@ runs:
       run: cmake --build build -j"$(nproc)"
 
     - name: Run tests
-      if: inputs.run_verify == 'true'
+      if: inputs.build_tests == 'true' || inputs.run_verify == 'true'
       shell: bash
-      run: |
-        if [ -n "${ONNXRUNTIME_ROOT:-}" ]; then
-          export LD_LIBRARY_PATH="${ONNXRUNTIME_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-        fi
-        ctest --test-dir build --output-on-failure
+      run: ctest --test-dir build --output-on-failure
 
     # The capture libraries are intentionally runtime-loaded. Build success alone
     # does not catch a direct pw_*/pa_* reference: with DF_1_NOW it only fails
@@ -183,13 +196,11 @@ runs:
         EOF
         cc -Wall -Wextra -Werror "${RUNNER_TEMP}/voice-input-dlopen-smoke.c" -ldl \
           -o "${RUNNER_TEMP}/voice-input-dlopen-smoke"
-        if [ -n "${ONNXRUNTIME_ROOT:-}" ]; then
-          export LD_LIBRARY_PATH="${ONNXRUNTIME_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
-        fi
         "${RUNNER_TEMP}/voice-input-dlopen-smoke" "${addon}"
 
     - name: Package ${{ inputs.cpack_generator }}
       id: package
+      if: inputs.package == 'true'
       shell: bash
       env:
         CPACK_GEN: ${{ inputs.cpack_generator }}
@@ -197,9 +208,6 @@ runs:
       run: |
         set -euo pipefail
         cd build
-        if [ -n "${ONNXRUNTIME_ROOT:-}" ]; then
-          export LD_LIBRARY_PATH="${ONNXRUNTIME_ROOT}/lib:${LD_LIBRARY_PATH:-}"
-        fi
         cpack -G "${CPACK_GEN}"
 
         # 产物重命名，嵌入发行版标识（矩阵内同名包互不冲突）：
