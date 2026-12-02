@@ -2,6 +2,15 @@
 
 > 早期补丁版本 v0.1.1–v0.1.4 未单独维护条目，变更历史见对应 Git tag 与 GitHub Releases。
 
+## [0.8.0] - 2026-12-02
+
+### Added
+- 新增 DeepSeek ASR 后端（`deepseek`）：调用 DeepSeek 非流式 ASR API（`POST {BaseUrl}/tools/asr`），每段静音后整段上传 16-bit PCM WAV，服务端自动识别语种并返回整段文本；新增 `voiceinput-deepseek.conf` 子配置（`BaseUrl` / `ApiKey` / `AutoCommit`）与 GUI 后端入口
+- 新增共享上传工具：`asr/utils/wav_encoder`（浮点 PCM → 16-bit WAV）与 `asr/utils/curl_callbacks`（libcurl 写入/取消回调），OpenAI Whisper 与 DeepSeek 共用，避免重复实现
+
+### Changed
+- 文档与测试同步：新增 DeepSeek 后端指南，更新配置总览、架构/组件详述、路线图与中英文 README；新增 `deepseek_protocol_test` 覆盖 multipart 请求体（仅 `file` 字段）与 WAV 编码
+
 ## [0.7.0] - 2026-11-29
 
 ### Added
