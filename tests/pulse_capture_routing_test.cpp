@@ -30,6 +30,7 @@
 
 #include "capture/pulse_audio_capture.h"
 #include "support/fake_pulse.h"
+#include "support/test_wait.h"
 #include "types.h"
 #include "utils/thread_safe_queue.h"
 
@@ -130,12 +131,7 @@ bool LoadFakePulse(FakePulse& fp) {
 bool PopFrameWithin(ThreadSafeQueue<fcitx::AudioFrame>& queue,
                     fcitx::AudioFrame& frame,
                     std::chrono::milliseconds timeout = 2000ms) {
-    const auto deadline = SteadyClock::now() + timeout;
-    while (SteadyClock::now() < deadline) {
-        if (queue.TryPop(frame)) return true;
-        std::this_thread::sleep_for(1ms);
-    }
-    return false;
+    return test_support::PopWithin(queue, frame, timeout);
 }
 
 void CheckAllReleasedAndClean(const FakePulse& fp, const char* context) {

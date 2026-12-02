@@ -5,22 +5,16 @@
 // 只放：断言计数、临时目录、环境变量守卫、libarchive 写包工具。
 // 具体用例分布见 tests/model_manager_test.cpp 与 tests/model_manager_extract_test.cpp。
 
-#include <cstdlib>
-#include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
-#include <optional>
 #include <string>
-#include <utility>
 #include <vector>
-
-#include <unistd.h>
 
 #include <archive.h>
 #include <archive_entry.h>
 
 #include "model_catalog.h"
+#include "test_fs.h"
 
 namespace model_manager_test {
 
@@ -48,68 +42,24 @@ inline int Report(const char* name) {
     return 1;
 }
 
+// 环境变量保存/恢复与临时文件读写的共用实现在 test_fs.h。
+using test_support::EnvGuard;
+
 /// 每个用例独占一个临时目录，析构即清理。
 struct TempDir {
     fs::path path;
 
-    TempDir() {
-        path = fs::temp_directory_path() /
-               ("voice-input-mm-test-" + std::to_string(::getpid()) + "-" +
-                std::to_string(++Counter()));
-        std::error_code ec;
-        fs::remove_all(path, ec);
-        fs::create_directories(path);
-    }
+    TempDir() : path(test_support::MakeUniqueTempDir("voice-input-mm-test-")) {}
 
-    ~TempDir() {
-        std::error_code ec;
-        fs::remove_all(path, ec);
-    }
-
-private:
-    static int& Counter() {
-        static int counter = 0;
-        return counter;
-    }
-};
-
-/// 环境变量保存/恢复，避免用例之间互相污染。
-class EnvGuard {
-public:
-    EnvGuard(std::initializer_list<const char*> names) : names_(names) {
-        for (const char* name : names_) {
-            if (const char* v = std::getenv(name)) {
-                saved_.emplace_back(name, std::string(v));
-            } else {
-                saved_.emplace_back(name, std::optional<std::string>{});
-            }
-        }
-    }
-
-    ~EnvGuard() {
-        for (const auto& [name, value] : saved_) {
-            if (value) {
-                ::setenv(name.c_str(), value->c_str(), 1);
-            } else {
-                ::unsetenv(name.c_str());
-            }
-        }
-    }
-
-private:
-    std::vector<const char*> names_;
-    std::vector<std::pair<std::string, std::optional<std::string>>> saved_;
+    ~TempDir() { test_support::RemoveAllQuietly(path); }
 };
 
 inline void WriteText(const fs::path& path, const std::string& text) {
-    std::ofstream out(path, std::ios::binary);
-    out << text;
+    test_support::WriteTextFile(path, text);
 }
 
 inline std::string ReadFile(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in),
-                       std::istreambuf_iterator<char>());
+    return test_support::ReadTextFile(path);
 }
 
 /// 用 libarchive 写一个 tar.bz2 条目。

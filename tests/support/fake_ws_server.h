@@ -3,7 +3,8 @@
 // 测试共用的假 WebSocket 服务端与帧编码工具。
 //
 // 从 ws_frame_reassembly_test.cpp 提取，供「分片重组」与「非法响应」两类
-// 回归测试复用。仅使用本地 127.0.0.1 真实 socket，不接触任何真实云服务或凭据。
+// 回归测试复用。socket 原语（监听/超时/收发/头解析）见 support/socket_util.h。
+// 仅使用本地 127.0.0.1 真实 socket，不接触任何真实云服务或凭据。
 //
 // 握手/分片语义保持不变；投递后保持连接，避免意外 EOF/重连掩盖解析结果。
 // 失败安全：
@@ -13,10 +14,7 @@
 //   * Stop() 通过 shutdown() 打断 accept() 与 read()，join 之后才 close() fd，
 //     避免 close 与 fd 复用竞态；监听 fd 在服务线程内捕获为局部值。
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -25,14 +23,11 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
 
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
+#include "socket_util.h"
 
 namespace fcitxws {
 
@@ -193,21 +188,8 @@ public:
     FakeWsServer& operator=(const FakeWsServer&) = delete;
 
     bool Start() {
-        listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        listenFd_ = ListenLoopback(4, port_);
         if (listenFd_ < 0) return false;
-        int one = 1;
-        ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
-        if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
-            return false;
-        socklen_t len = sizeof(addr);
-        if (::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0)
-            return false;
-        port_ = ntohs(addr.sin_port);
-        if (::listen(listenFd_, 4) != 0) return false;
         thread_ = std::thread([this] { Serve(); });
         return true;
     }
@@ -235,46 +217,6 @@ public:
     }
 
 private:
-    bool ReadRequest(int fd, std::string& request) {
-        std::array<char, 4096> buf{};
-        while (!stopping_.load() &&
-               request.find("\r\n\r\n") == std::string::npos) {
-            const ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
-            if (n > 0) {
-                request.append(buf.data(), size_t(n));
-                continue;
-            }
-            if (n == 0) return false;                 // 客户端关闭
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) continue;  // SO_RCVTIMEO
-            return false;
-        }
-        return request.find("\r\n\r\n") != std::string::npos;
-    }
-
-    bool SendAll(int fd, const uint8_t* data, size_t size) {
-        size_t off = 0;
-        while (off < size) {
-            if (stopping_.load()) return false;
-            const ssize_t n =
-                ::send(fd, data + off, size - off, MSG_NOSIGNAL);
-            if (n > 0) {
-                off += size_t(n);
-                continue;
-            }
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-            return false;
-        }
-        return true;
-    }
-
-    void SleepInterruptible(std::chrono::milliseconds total) {
-        const auto deadline = std::chrono::steady_clock::now() + total;
-        while (!stopping_.load() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(5ms);
-    }
-
     void DrainClient(int fd) {
         std::array<char, 4096> buf{};
         while (!stopping_.load()) {
@@ -293,22 +235,12 @@ private:
         if (cfd < 0) return;
         clientFd_.store(cfd);
 
-        timeval rcv{0, 200000};
-        ::setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &rcv, sizeof(rcv));
-        timeval snd{0, 200000};
-        ::setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
+        SetSocketTimeouts(cfd, 200ms, 200ms);
 
         std::string request;
-        if (!ReadRequest(cfd, request)) return;
+        if (!ReadHttpRequest(cfd, request, stopping_)) return;
 
-        std::string key;
-        const size_t pos = request.find("Sec-WebSocket-Key:");
-        if (pos != std::string::npos) {
-            size_t start = pos + std::strlen("Sec-WebSocket-Key:");
-            while (start < request.size() && request[start] == ' ') ++start;
-            const size_t end = request.find("\r\n", start);
-            key = request.substr(start, end - start);
-        }
+        const std::string key = HeaderValue(request, "Sec-WebSocket-Key:");
         Sha1 sha;
         const auto digest = sha.Digest(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
         const std::string accept = Base64(digest.data(), digest.size());
@@ -316,19 +248,18 @@ private:
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
             "Connection: Upgrade\r\nX-Tt-Logid: test-log-id\r\n"
             "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
-        if (!SendAll(cfd, reinterpret_cast<const uint8_t*>(headers.data()),
-                     headers.size())) {
+        if (!SendRaw(cfd, headers, stopping_)) {
             return;
         }
 
-        if (settle_.count() > 0) SleepInterruptible(settle_);
+        if (settle_.count() > 0) SleepInterruptible(settle_, stopping_);
 
         size_t off = 0;
         while (off < response_.size() && !stopping_.load()) {
             const size_t n = std::min(writeSize_, response_.size() - off);
-            if (!SendAll(cfd, response_.data() + off, n)) break;
+            if (!SendAll(cfd, response_.data() + off, n, stopping_)) break;
             off += n;
-            if (gap_.count() > 0) SleepInterruptible(gap_);
+            if (gap_.count() > 0) SleepInterruptible(gap_, stopping_);
         }
 
         DrainClient(cfd);

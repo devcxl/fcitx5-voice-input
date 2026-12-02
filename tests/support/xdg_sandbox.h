@@ -6,14 +6,12 @@
 // 且绝不读写用户自己的 ~/.config / ~/.local/share。
 
 #include <cstdlib>
-#include <dirent.h>
 #include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <sys/stat.h>
-#include <vector>
+
+#include "test_fs.h"
 
 // 与 engine.cpp 一致：旧发行版只有弃用的 standardpath.h。
 #if __has_include(<fcitx-utils/standardpaths.h>)
@@ -35,15 +33,7 @@ namespace test_support {
 class IsolatedXdg {
 public:
     IsolatedXdg() {
-        const char* tmp = std::getenv("TMPDIR");
-        std::string pattern = std::string(tmp && *tmp ? tmp : "/tmp") +
-                              "/voice-input-backend-switch-XXXXXX";
-        std::vector<char> buffer(pattern.begin(), pattern.end());
-        buffer.push_back('\0');
-        if (!::mkdtemp(buffer.data())) {
-            throw std::runtime_error("mkdtemp failed");
-        }
-        root_ = buffer.data();
+        root_ = MakeUniqueTempDir("voice-input-backend-switch-");
         std::filesystem::create_directories(root_ + "/config/fcitx5/conf");
         std::filesystem::create_directories(root_ + "/data");
         std::filesystem::create_directories(root_ + "/cache");
@@ -52,10 +42,7 @@ public:
         SetEnv("XDG_CACHE_HOME", root_ + "/cache");
     }
 
-    ~IsolatedXdg() {
-        std::error_code error;
-        if (!root_.empty()) std::filesystem::remove_all(root_, error);
-    }
+    ~IsolatedXdg() { RemoveAllQuietly(root_); }
 
     IsolatedXdg(const IsolatedXdg&) = delete;
     IsolatedXdg& operator=(const IsolatedXdg&) = delete;
@@ -109,20 +96,12 @@ bool SeedFileWithMode(const std::string& path, const std::string& content,
     std::error_code error;
     std::filesystem::create_directories(
         std::filesystem::path(path).parent_path(), error);
-    {
-        std::ofstream output(path, std::ios::trunc);
-        if (!output.is_open()) return false;
-        output << content;
-        if (!output.good()) return false;
-    }
+    if (!WriteTextFile(path, content)) return false;
     return ::chmod(path.c_str(), mode) == 0;
 }
 
 std::string ReadFile(const std::string& path) {
-    std::ifstream input(path);
-    if (!input.is_open()) return {};
-    return std::string(std::istreambuf_iterator<char>(input),
-                       std::istreambuf_iterator<char>());
+    return ReadTextFile(path);
 }
 
 int CountConfigFiles() {
