@@ -157,6 +157,8 @@ void Pipeline::Start() {
     const auto captureDone = Clock::now();
     frameQueue_.Clear();
     speechEventQueue_.Clear();
+    // 复用上一次 Pause() 停止的分发队列；Clear 已保证不重放暂停期残留事件。
+    speechEventQueue_.Resume();
 
     results_->Start(utteranceCounter_.load() + 1, generation_.load());
 
@@ -196,6 +198,9 @@ void Pipeline::Pause() {
     // returns, even across a rapid pause/resume (capture delivery epoch).
     if (capture_) capture_->SetDeliveryEnabled(false);
     const bool wasRunning = running_.exchange(false);
+    // 唤醒可能有界等待中的分发线程：WaitPop 收到 Stop 后立即返回，
+    // 循环据 running_ 退出，无需等满 500ms 超时。
+    speechEventQueue_.Stop();
     const auto gateDone = Clock::now();
     results_->Pause(utteranceCounter_.load() + 1);
     const auto resultsDone = Clock::now();
@@ -295,22 +300,26 @@ bool Pipeline::StartCapture() {
 }
 
 void Pipeline::AsrDispatcherLoop() {
-    auto lastStaleCheck = std::chrono::steady_clock::now();
+    // 保序闸门兜底：被阻塞的语音段此后可能不再有任何回调，因此需要定时
+    // 检查停滞并放行，避免单段故障把后续所有结果永久扣住（issue #43）。
+    // WaitPop 最长阻塞 500ms，空闲时同样保持这一检查节奏；Pause() 通过
+    // speechEventQueue_.Stop() 唤醒等待，本循环随即按 running_ 退出。
+    static constexpr auto kStaleCheckInterval = 500ms;
+    auto lastStaleCheck = Clock::now();
+
     while (running_) {
         SpeechEvent ev;
-        if (!speechEventQueue_.TryPop(ev)) {
-            std::this_thread::sleep_for(5ms);
-            // 保序闸门兜底：被阻塞的语音段此后可能不再有任何回调，因此需要定时
-            // 检查停滞并放行，避免单段故障把后续所有结果永久扣住（issue #43）。
-            auto now = std::chrono::steady_clock::now();
-            if (now - lastStaleCheck >= 500ms) {
-                lastStaleCheck = now;
-                results_->ExpireStale();
-            }
-            continue;
-        }
-
+        const bool haveEvent = speechEventQueue_.WaitPop(ev, kStaleCheckInterval);
         if (!running_) break;
+
+        // 每次唤醒（事件或超时）都检查一次停滞放行的时间窗口。
+        const auto now = Clock::now();
+        if (now - lastStaleCheck >= kStaleCheckInterval) {
+            lastStaleCheck = now;
+            results_->ExpireStale();
+        }
+        if (!haveEvent) continue;
+
         switch (ev.type) {
         case SpeechEventType::Begin: {
             // 持锁到 session 映射建立与 worker 启动完成，避免热更新丢失终态。

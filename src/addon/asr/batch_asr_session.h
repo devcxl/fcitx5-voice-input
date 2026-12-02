@@ -44,11 +44,11 @@ public:
         // 用 shared_from_this 保活会话：worker 线程可能因慢网络在 JoinWithTimeout
         // 超时后被 detach，此时会话对象仍必须存活，否则成员访问构成 use-after-free。
         auto self = std::static_pointer_cast<BatchAsrSession>(shared_from_this());
-        state_->workerDone.store(false, std::memory_order_release);
+        MarkWorkerStarted(*state_);
         workerThread_ = std::make_unique<std::thread>(
             [self, buf = std::move(buffer)]() mutable {
                 self->Transcribe(std::move(buf));
-                self->state_->workerDone.store(true, std::memory_order_release);
+                MarkWorkerDone(*self->state_);
             });
     }
 

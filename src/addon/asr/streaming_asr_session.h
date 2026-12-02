@@ -36,7 +36,7 @@ public:
         if (state_->finished || workerThread_) return;
         auto self = std::static_pointer_cast<QueuedStreamingAsrSession>(
             shared_from_this());
-        state_->workerDone.store(false, std::memory_order_release);
+        MarkWorkerStarted(*state_);
         workerThread_ = std::make_unique<std::thread>([self]() {
             RunAsrWorker(*self->state_, self->logTag_, self->errorCb_,
                          [self] { self->WorkerLoop(); },
