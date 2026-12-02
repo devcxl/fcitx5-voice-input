@@ -54,7 +54,16 @@ jobs:
             container: opensuse/tumbleweed
             onnx: system
             cpack: RPM
-            git_cmd: zypper --non-interactive --gpg-auto-import-keys refresh && zypper --non-interactive install -y git
+            # Tumbleweed 滚动仓库偶尔在镜像同步窗口内 repodata 不一致；
+            # 默认重定向器选中未同步镜像时，回退到已同步镜像重试。
+            git_cmd: |
+              if ! zypper --non-interactive --gpg-auto-import-keys refresh; then
+                sed -i -e 's|http://download.opensuse.org|https://mirrors.ustc.edu.cn/opensuse|g' \
+                       -e 's|https://download.opensuse.org|https://mirrors.ustc.edu.cn/opensuse|g' \
+                       /etc/zypp/repos.d/*.repo
+                zypper --non-interactive --gpg-auto-import-keys refresh
+              fi
+              zypper --non-interactive install -y git
     steps:
       # 最小容器镜像不带 git，checkout 需要；同时为 actions/checkout 的
       # submodules 支持提供 git（REST 回退不支持 submodules）
