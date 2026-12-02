@@ -288,6 +288,8 @@ set(ADDON_HEADERS
     src/addon/llm/llm_client.h
     src/addon/pipeline/pipeline.h
     src/addon/utils/audio_buffer.h
+    src/addon/utils/pcm_convert.h
+    src/addon/utils/timing.h
     src/addon/utils/thread_safe_queue.h
     src/addon/asr/utils/base64.h
     src/addon/asr/utils/curl_callbacks.h
