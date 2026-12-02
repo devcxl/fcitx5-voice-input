@@ -117,6 +117,93 @@ size_t SSEWriteCallback(void* contents, size_t size, size_t nmemb, void* userp) 
     return total;
 }
 
+using Clock = std::chrono::steady_clock;
+
+// endpoint + "chat/completions"；endpoint 缺少尾斜杠时补一个。
+std::string BuildChatCompletionsUrl(const std::string& endpoint) {
+    std::string url = endpoint;
+    if (!url.empty() && url.back() != '/') {
+        url += '/';
+    }
+    url += "chat/completions";
+    return url;
+}
+
+// Chat completions 请求体；stream=true 时附带 "stream": true。
+std::string BuildChatRequestBody(const std::string& model,
+                                 const std::string& systemPrompt,
+                                 const std::string& text, bool stream) {
+    Json::Value body;
+    body["model"] = model;
+    body["temperature"] = 0.1;
+    if (stream) body["stream"] = true;
+
+    Json::Value messages(Json::arrayValue);
+
+    {
+        Json::Value sysMsg;
+        sysMsg["role"] = "system";
+        sysMsg["content"] = BuildSystemPrompt(systemPrompt);
+        messages.append(sysMsg);
+    }
+
+    Json::Value userMsg;
+    userMsg["role"] = "user";
+    userMsg["content"] = text;
+    messages.append(userMsg);
+
+    body["messages"] = messages;
+
+    Json::StreamWriterBuilder writer;
+    return Json::writeString(writer, body);
+}
+
+struct curl_slist* BuildRequestHeaders(const std::string& apiKey) {
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+
+    std::string authHeader = "Authorization: Bearer " + apiKey;
+    headers = curl_slist_append(headers, authHeader.c_str());
+    return headers;
+}
+
+// 流式/非流式共用的 setopt；写回调与写入目标由各自调用方设置。
+void SetupCommonCurlOptions(CURL* curl, struct curl_slist* headers,
+                            const std::string& url,
+                            const std::string& bodyStr,
+                            const RequestCancellationContext& cancellationContext) {
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, bodyStr.c_str());
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, bodyStr.size());
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    // Cancel() 后仅中断当前或更早代次的请求。
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CancelProgressCallback);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancellationContext);
+}
+
+struct CurlOutcome {
+    CURLcode code = CURLE_OK;
+    long httpCode = 0;
+    long osErrno = 0;
+    long elapsedMs = 0;
+};
+
+// 执行请求并采集状态码/耗时；句柄清理仍由调用方负责。
+CurlOutcome PerformRequest(CURL* curl, Clock::time_point start) {
+    CurlOutcome outcome;
+    outcome.code = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &outcome.httpCode);
+    curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &outcome.osErrno);
+    outcome.elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            Clock::now() - start).count();
+    return outcome;
+}
+
 } // namespace
 
 LLMClient::LLMClient(Config config)
@@ -136,36 +223,10 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
         return;
     }
 
-    // Build URL
-    std::string url = config_.endpoint;
-    if (!url.empty() && url.back() != '/') {
-        url += '/';
-    }
-    url += "chat/completions";
-
-    // Build JSON body
-    Json::Value body;
-    body["model"] = config_.model;
-    body["temperature"] = 0.1;
-
-    Json::Value messages(Json::arrayValue);
-
-    {
-        Json::Value sysMsg;
-        sysMsg["role"] = "system";
-        sysMsg["content"] = BuildSystemPrompt(config_.systemPrompt);
-        messages.append(sysMsg);
-    }
-
-    Json::Value userMsg;
-    userMsg["role"] = "user";
-    userMsg["content"] = text;
-    messages.append(userMsg);
-
-    body["messages"] = messages;
-
-    Json::StreamWriterBuilder writer;
-    std::string bodyStr = Json::writeString(writer, body);
+    const std::string url = BuildChatCompletionsUrl(config_.endpoint);
+    const std::string bodyStr =
+        BuildChatRequestBody(config_.model, config_.systemPrompt, text,
+                             /*stream=*/false);
 
     FCITX_DEBUG() << "[voice-input:llm] POST " << url
                  << " model=" << config_.model
@@ -173,7 +234,7 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
                  << " body=" << bodyStr.size() << " bytes";
 
     // HTTP request
-    auto tStart = std::chrono::steady_clock::now();
+    auto tStart = Clock::now();
 
     CURL* curl = curl_easy_init();
     if (!curl) {
@@ -182,36 +243,13 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
     }
 
     std::string response;
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
+    struct curl_slist* headers = BuildRequestHeaders(config_.apiKey);
 
-    std::string authHeader = "Authorization: Bearer " + config_.apiKey;
-    headers = curl_slist_append(headers, authHeader.c_str());
-
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, bodyStr.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, bodyStr.size());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    // Cancel() 后仅中断当前或更早代次的请求。
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CancelProgressCallback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancellationContext);
+    SetupCommonCurlOptions(curl, headers, url, bodyStr, cancellationContext);
 
-    CURLcode res = curl_easy_perform(curl);
-
-    long httpCode = 0;
-    long osErrno = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
-    curl_easy_getinfo(curl, CURLINFO_OS_ERRNO, &osErrno);
-
-    auto tEnd = std::chrono::steady_clock::now();
-    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(tEnd - tStart).count();
+    const CurlOutcome outcome = PerformRequest(curl, tStart);
 
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
@@ -221,14 +259,14 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
         return;
     }
 
-    FCITX_DEBUG() << "[voice-input:llm] HTTP " << httpCode
+    FCITX_DEBUG() << "[voice-input:llm] HTTP " << outcome.httpCode
                   << " response=" << response.size() << " bytes"
-                  << " elapsed=" << elapsedMs << "ms";
+                  << " elapsed=" << outcome.elapsedMs << "ms";
 
-    if (res != CURLE_OK || httpCode != 200) {
-        std::string curlErr = curl_easy_strerror(res);
+    if (outcome.code != CURLE_OK || outcome.httpCode != 200) {
+        std::string curlErr = curl_easy_strerror(outcome.code);
         const char* diagnostic = "";
-        switch (res) {
+        switch (outcome.code) {
         case CURLE_COULDNT_RESOLVE_HOST: diagnostic = " (DNS resolution failed)"; break;
         case CURLE_COULDNT_CONNECT:      diagnostic = " (TCP connect failed, check endpoint/firewall)"; break;
         case CURLE_SSL_CONNECT_ERROR:    diagnostic = " (SSL handshake failed)"; break;
@@ -239,9 +277,9 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
         }
         FCITX_WARN() << "[voice-input:llm] Request failed: "
                      << curlErr << diagnostic
-                     << " http=" << httpCode
-                     << " elapsed=" << elapsedMs << "ms"
-                     << " osErrno=" << osErrno;
+                     << " http=" << outcome.httpCode
+                     << " elapsed=" << outcome.elapsedMs << "ms"
+                     << " osErrno=" << outcome.osErrno;
         return;
     }
 
@@ -250,8 +288,8 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
     Json::Reader reader;
     if (!reader.parse(response, json)) {
         FCITX_WARN() << "[voice-input:llm] JSON parse failed"
-                     << " http=" << httpCode
-                     << " elapsed=" << elapsedMs << "ms"
+                     << " http=" << outcome.httpCode
+                     << " elapsed=" << outcome.elapsedMs << "ms"
                      << " responseLen=" << response.size();
         return;
     }
@@ -259,7 +297,7 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
     std::string content = json["choices"][0]["message"]["content"].asString();
     if (content.empty()) {
         FCITX_WARN() << "[voice-input:llm] Empty response content"
-                     << " elapsed=" << elapsedMs << "ms";
+                     << " elapsed=" << outcome.elapsedMs << "ms";
         return;
     }
 
@@ -267,8 +305,8 @@ void LLMClient::Process(const std::string& text, uint64_t generation,
     std::string extracted = ExtractJsonText(content);
     std::string result = extracted.empty() ? text : extracted;
 
-    FCITX_DEBUG() << "[voice-input:llm] Response: http=" << httpCode
-                 << " elapsed=" << elapsedMs << "ms"
+    FCITX_DEBUG() << "[voice-input:llm] Response: http=" << outcome.httpCode
+                 << " elapsed=" << outcome.elapsedMs << "ms"
                  << " output=" << result.size() << " chars";
 
     FCITX_DEBUG() << "[voice-input:llm] Done: raw=" << text.size()
@@ -284,41 +322,16 @@ void LLMClient::ProcessStream(const std::string& text, uint64_t generation,
     RequestCancellationContext cancellationContext{&cancellation_, generation};
     if (cancellationContext.IsCancelled()) return;
 
-    std::string url = config_.endpoint;
-    if (!url.empty() && url.back() != '/') {
-        url += '/';
-    }
-    url += "chat/completions";
-
-    Json::Value body;
-    body["model"] = config_.model;
-    body["temperature"] = 0.1;
-    body["stream"] = true;
-
-    Json::Value messages(Json::arrayValue);
-
-    {
-        Json::Value sysMsg;
-        sysMsg["role"] = "system";
-        sysMsg["content"] = BuildSystemPrompt(config_.systemPrompt);
-        messages.append(sysMsg);
-    }
-
-    Json::Value userMsg;
-    userMsg["role"] = "user";
-    userMsg["content"] = text;
-    messages.append(userMsg);
-
-    body["messages"] = messages;
-
-    Json::StreamWriterBuilder writer;
-    std::string bodyStr = Json::writeString(writer, body);
+    const std::string url = BuildChatCompletionsUrl(config_.endpoint);
+    const std::string bodyStr =
+        BuildChatRequestBody(config_.model, config_.systemPrompt, text,
+                             /*stream=*/true);
 
     FCITX_DEBUG() << "[voice-input:llm:stream] POST " << url
                  << " model=" << config_.model
                  << " input=" << text.size() << " chars";
 
-    auto tStart = std::chrono::steady_clock::now();
+    auto tStart = Clock::now();
 
     CURL* curl = curl_easy_init();
     if (!curl) {
@@ -327,39 +340,18 @@ void LLMClient::ProcessStream(const std::string& text, uint64_t generation,
         return;
     }
 
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-
-    std::string authHeader = "Authorization: Bearer " + config_.apiKey;
-    headers = curl_slist_append(headers, authHeader.c_str());
+    struct curl_slist* headers = BuildRequestHeaders(config_.apiKey);
 
     SSEContext ctx;
     ctx.cancellationContext = &cancellationContext;
     // Skip onToken during streaming — partial JSON is not user-friendly
     ctx.onToken = [](const std::string&) {};
 
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, bodyStr.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, bodyStr.size());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, SSEWriteCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    // Cancel() 后仅中断当前或更早代次的请求。
-    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CancelProgressCallback);
-    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancellationContext);
+    SetupCommonCurlOptions(curl, headers, url, bodyStr, cancellationContext);
 
-    CURLcode res = curl_easy_perform(curl);
-
-    long httpCode = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
-
-    auto tEnd = std::chrono::steady_clock::now();
-    auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(tEnd - tStart).count();
+    const CurlOutcome outcome = PerformRequest(curl, tStart);
 
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
@@ -369,11 +361,11 @@ void LLMClient::ProcessStream(const std::string& text, uint64_t generation,
         return;
     }
 
-    if (res != CURLE_OK || httpCode != 200) {
+    if (outcome.code != CURLE_OK || outcome.httpCode != 200) {
         FCITX_WARN() << "[voice-input:llm:stream] Request failed: "
-                     << curl_easy_strerror(res)
-                     << " http=" << httpCode
-                     << " elapsed=" << elapsedMs << "ms";
+                     << curl_easy_strerror(outcome.code)
+                     << " http=" << outcome.httpCode
+                     << " elapsed=" << outcome.elapsedMs << "ms";
         cancellationContext.PublishIfCurrent([&] { onComplete(text); });
         return;
     }
@@ -391,7 +383,7 @@ void LLMClient::ProcessStream(const std::string& text, uint64_t generation,
                      << "falling back to raw ASR text";
     }
 
-    FCITX_DEBUG() << "[voice-input:llm:stream] Done: elapsed=" << elapsedMs << "ms"
+    FCITX_DEBUG() << "[voice-input:llm:stream] Done: elapsed=" << outcome.elapsedMs << "ms"
                  << " accumulated=" << ctx.accumulated.size() << " chars";
     cancellationContext.PublishIfCurrent([&] { onComplete(result); });
 }

@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "fs_safe.h"
+
 namespace fcitx::model_manager {
 
 namespace {
@@ -42,15 +44,9 @@ size_t WriteCallback(char* data, size_t size, size_t nmemb, void* userdata) {
         sink->tooLarge = true;
         return 0;
     }
-    size_t offset = 0;
-    while (offset < bytes) {
-        const ssize_t n = ::write(sink->fd, data + offset, bytes - offset);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            sink->ioError = true;
-            return 0;
-        }
-        offset += static_cast<size_t>(n);
+    if (!WriteAllFd(sink->fd, data, bytes)) {
+        sink->ioError = true;
+        return 0;
     }
     sink->written += bytes;
     return bytes;
@@ -81,18 +77,6 @@ int ProgressCallback(void* clientp, curl_off_t dlTotal, curl_off_t dlNow,
 }
 
 } // namespace
-
-const char* DownloadStatusName(DownloadStatus status) {
-    switch (status) {
-        case DownloadStatus::Ok: return "ok";
-        case DownloadStatus::Cancelled: return "cancelled";
-        case DownloadStatus::NetworkError: return "network_error";
-        case DownloadStatus::HttpError: return "http_error";
-        case DownloadStatus::TooLarge: return "too_large";
-        case DownloadStatus::IoError: return "io_error";
-    }
-    return "io_error";
-}
 
 DownloadResult DownloadArchive(const ModelSpec& spec, const std::string& destPath,
                                const DownloadCallbacks& callbacks) {

@@ -44,6 +44,7 @@ public:
     void Stop();
     void Abort();
     bool IsRunning() const { return running_.load(); }
+    // 仅测试/诊断观测使用：生产路径无消费者。
     bool IsCapturing() const;
 
     ThreadSafeQueue<AsrResult>& ResultQueue() {
@@ -83,9 +84,6 @@ private:
     std::atomic<uint64_t> generation_{0};
     std::atomic<uint64_t> utteranceCounter_{0};
     std::shared_ptr<ResultCoordinator> results_;
-
-    // Config
-    VoiceInputConfig config_;
 };
 
 } // namespace fcitx

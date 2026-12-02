@@ -303,7 +303,7 @@ build/
 ├── voice-input-addon.so        # addon 本体（无 lib 前缀）
 ├── voice-input-model-installer # 一次性模型安装器（仅 sherpa 可用时构建）
 ├── lib/libsherpa-onnx-c-api.so # 仅本地 ASR：submodule 编译时生成，安装到 addon 目录
-└── libvoice-input-model-gui.so # Qt5/Qt6 模型管理插件，安装到 addon 的 qt5/、qt6/
+└── src/model_gui/qt5|qt6/libvoice-input-model-gui.so # Qt5/Qt6 模型管理插件
 ```
 
 ### 打包
@@ -332,10 +332,11 @@ fcitx5-voice-input/
 │   │   ├── engine.cpp/.h           # VoiceInputEngine Fcitx5 入口
 │   │   ├── engine_backend.cpp/.h   # 后端快照、工厂与热切换
 │   │   ├── engine_asr_prepare.cpp/.h # 本地模型异步准备（后台线程 + 主线程轮询）
+│   │   ├── backend_registry.h      # ASR 后端元数据单一注册表（枚举顺序即配置索引）
 │   │   ├── types.h                 # AudioFrame / SpeechEvent / AsrResult 类型定义
 │   │   ├── voiceinput.conf.in      # Fcitx5 addon 配置模板（@PROJECT_VERSION@ 替换）
 │   │   ├── config/
-│   │   │   └── voiceinput-config.h         # FCITX_CONFIGURATION 宏定义（全局 + 6 个后端子配置）
+│   │   │   └── voiceinput-config.h         # FCITX_CONFIGURATION 宏定义（全局 + 6 个后端子配置；枚举由 backend_registry.h 驱动）
 │   │   ├── capture/
 │   │   │   ├── audio_capture.h             # 捕获后端抽象接口
 │   │   │   ├── pulse_audio_capture.cpp/.h  # PulseAudio 优先（dlopen）
@@ -350,6 +351,8 @@ fcitx5-voice-input/
 │   │   ├── asr/
 │   │   │   ├── asr_engine.h / asr_engine.cpp   # 引擎工厂抽象
 │   │   │   ├── asr_session.h                    # 会话抽象（FeedAudio/End/Cancel）
+│   │   │   ├── batch_asr_session.h              # 整段上传型会话基类（OpenAI/DeepSeek）
+│   │   │   ├── streaming_asr_session.h          # WS 流式会话骨架（队列/End 预算/异常边界）
 │   │   │   ├── session_reaper.cpp/.h            # 会话回收线程
 │   │   │   ├── openai_asr.cpp/.h                # OpenAI 兼容引擎（whisper/chat/realtime）
 │   │   │   ├── deepseek_asr.cpp/.h              # DeepSeek 同步 ASR 引擎（整段 WAV 上传）
@@ -364,6 +367,9 @@ fcitx5-voice-input/
 │   │   │   ├── utils/sherpa_paths.cpp/.h        # 热词路径与编码（cjkchar/bpe）处理
 │   │   │   ├── utils/sherpa_model_resolver.cpp/.h # 受控模型解析（清单 id/version → 路径）
 │   │   │   ├── utils/sherpa_model_verify.cpp/.h   # 逐文件 SHA-256/尺寸校验
+│   │   │   ├── utils/multipart_form.h           # multipart/form-data 请求体构造
+│   │   │   ├── utils/text_utils.h               # ASCII 空白 trim（协议响应共用）
+│   │   │   ├── utils/ws_connect.h               # connect-only WS 公共配置与 CLOSE 帧
 │   │   │   ├── utils/ws_frame_receiver.h        # WS 消息重组（跨 TCP 分片保留前缀）
 │   │   │   ├── utils/ws_frame_sender.h          # WS 发送（单次预算内失败）
 │   │   │   └── utils/ws_deadline.h              # 发送/建连截止时间与中止条件
@@ -372,9 +378,19 @@ fcitx5-voice-input/
 │   │   │   └── llm_request_cancellation.h      # generation 取消
 │   │   └── utils/
 │   │       ├── audio_buffer.h                  # Lock-free SPSC ring buffer
-│   │       └── thread_safe_queue.h             # mutex+cv 通用队列（有界）
+│   │       ├── pcm_convert.h                   # float↔int16 PCM 统一缩放
+│   │       ├── timing.h                        # steady_clock 毫秒差（timing 日志）
+│   │       └── thread_safe_queue.h             # mutex+cv 通用队列（有界；WaitPop + Stop/Resume）
 │   ├── model_manager/              # 受控模型安装核心（清单/校验/解包/试加载/原子发布）
-│   └── model_gui/                  # fcitx5-configtool 的 Qt 模型管理插件
+│   │   └── model_verify.h          # 受控模型单文件校验原语（addon/安装器共用）
+│   └── model_gui/                  # fcitx5-configtool 的 Qt 模型管理插件（含 tests/）
+│       └── qprocess_runner.cpp/.h  # 子进程运行器公共基类（安装器 / --check-model）
+│
+├── tests/                          # 单元/集成/协议测试（BUILD_TESTS=ON）
+│   └── support/                    # 共享夹具：假 WS/Pulse/PipeWire 服务端 + 公共原语
+│       ├── socket_util.h           # 阻塞 socket 原语（有界、可中断、无 SIGPIPE）
+│       ├── test_wait.h             # 有界轮询等待
+│       └── test_fs.h               # 临时目录/文本读写/环境变量
 │
 ├── third_party/
 │   ├── silero-vad/              # git submodule，VAD ONNX 模型

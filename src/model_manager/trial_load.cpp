@@ -208,18 +208,6 @@ bool TryOffline(const ModelSpec& spec, const std::string& versionDir,
 
 } // namespace
 
-const char* TrialStatusName(TrialStatus status) {
-    switch (status) {
-        case TrialStatus::Ok: return "ok";
-        case TrialStatus::Failed: return "failed";
-        case TrialStatus::Timeout: return "timeout";
-        case TrialStatus::Cancelled: return "cancelled";
-        case TrialStatus::SpawnFailed: return "spawn_failed";
-        case TrialStatus::Unavailable: return "unavailable";
-    }
-    return "failed";
-}
-
 int RunVerifyInternal(const ModelSpec& spec, const std::string& versionDir) {
 #if !defined(HAVE_SHERPA_ONNX)
     (void)spec;

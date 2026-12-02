@@ -18,6 +18,7 @@
 
 #include "pipeline/pipeline.h"
 #include "support/fake_pulse.h"
+#include "support/test_wait.h"
 
 using namespace std::chrono_literals;
 
@@ -27,15 +28,8 @@ void Require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-template<typename Predicate>
-bool WaitFor(Predicate predicate) {
-    const auto deadline = std::chrono::steady_clock::now() + 2s;
-    while (!predicate()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(1ms);
-    }
-    return true;
-}
+// 沿用原夹具的 2s 上限（helper 默认超时即 2s、1ms 轮询）。
+using test_support::WaitFor;
 
 // fcitx's log stream is global and setLogStream is not thread safe. Callers
 // redirect only while no pipeline thread is alive, and restore it on scope exit.

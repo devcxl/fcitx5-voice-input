@@ -41,6 +41,7 @@ src/
 │   ├── engine_results.cpp         # 识别结果上屏/状态栏/preedit（engine.cpp 拆分）
 │   ├── engine_backend.cpp/.h      # 多后端构造、热切换与本地模型运行状态镜像
 │   ├── engine_asr_prepare.cpp/.h  # 本地大模型后台异步装载（generation 过滤/离线程析构）
+│   ├── backend_registry.h         # ASR 后端元数据单一注册表（名称/子配置/INI/枚举/本地标志）
 │   ├── types.h                    # AudioFrame/SpeechEvent/AsrResult 类型定义
 │   ├── voiceinput.conf.in         # addon 配置模板（@PROJECT_VERSION@ 替换）
 │   ├── config/
@@ -61,6 +62,8 @@ src/
 │   ├── asr/
 │   │   ├── asr_engine.h / asr_engine.cpp  # 引擎工厂抽象（StartSession 返回 AsrSessionStart）
 │   │   ├── asr_session.h               # 会话抽象（FeedAudio/End/Cancel/StartWorker/JoinWithTimeout）
+│   │   ├── batch_asr_session.h         # 整段上传型会话基类（OpenAI/DeepSeek 共用）
+│   │   ├── streaming_asr_session.h     # WS 流式会话骨架（音频队列/End 预算/异常边界）
 │   │   ├── session_reaper.cpp/.h       # 会话回收线程（JoinWithTimeout 防僵尸线程）
 │   │   ├── openai_asr.cpp/.h           # OpenAI 兼容引擎（whisper/chat/realtime，默认后端）
 │   │   ├── deepseek_asr.cpp/.h         # DeepSeek 同步 ASR 引擎（整段 WAV 上传）
@@ -84,6 +87,9 @@ src/
 │   │       ├── sherpa_paths.cpp/.h     # 本地热词探测、编码判定与 bpe-vocab 派生
 │   │       ├── sherpa_model_resolver.cpp/.h  # 受控本地模型目录解析
 │   │       ├── sherpa_model_verify.cpp/.h    # 本地模型目录防符号链接 + 逐文件 SHA-256 校验
+│   │       ├── ws_connect.h            # connect-only WS 公共配置与 CLOSE 帧
+│   │       ├── multipart_form.h        # multipart/form-data 请求体构造（无状态）
+│   │       ├── text_utils.h            # ASCII 空白 trim（协议响应共用）
 │   │       ├── ws_frame_receiver.h     # WS 消息重组（跨 TCP 分片保留已收前缀）
 │   │       ├── ws_frame_sender.h       # WS 发送（单次预算内失败）
 │   │       ├── ws_deadline.h           # 发送/建连截止时间与中止条件
@@ -93,9 +99,18 @@ src/
 │   │   └── llm_request_cancellation.h
 │   └── utils/
 │       ├── audio_buffer.h         # Lock-free SPSC ring buffer（仅 PipeWire 内部使用）
-│       └── thread_safe_queue.h    # mutex + condition_variable 队列（Frame/SpeechEvent，有界）
+│       ├── pcm_convert.h          # float↔int16 PCM 统一缩放（超范围截断）
+│       ├── timing.h               # steady_clock 毫秒差工具（timing 日志）
+│       └── thread_safe_queue.h    # mutex + condition_variable 队列（有界；WaitPop + Stop/Resume）
 ├── model_manager/                 # voice-input-model-installer（受控清单/下载/解包/试加载/原子发布）
+│   └── model_verify.h             # 受控模型单文件校验原语（addon/安装器共用）
 └── model_gui/                     # fcitx5-configtool Qt5/Qt6 模型管理配置页插件（含 tests/）
+    └── qprocess_runner.cpp/.h     # 子进程运行器公共基类（安装器 / --check-model）
+tests/                           # 单元/集成/协议测试（BUILD_TESTS=ON）
+└── support/                     # 共享夹具：假 WS/Pulse/PipeWire 服务端与公共原语
+    ├── socket_util.h            # 阻塞 socket 原语（有界、可中断、无 SIGPIPE）
+    ├── test_wait.h              # 有界轮询等待
+    └── test_fs.h                # 临时目录/文本读写/环境变量
 po/
 └── zh_CN.po                       # 中文翻译文件
 ```
@@ -114,6 +129,9 @@ po/
 - **音频格式统一**: 16kHz mono, int16, 512 samples/window (32ms)
 - **VAD**: 仅 Silero ONNX, predict() 返回 0~1 概率, Idle/Speaking 状态机
 - **Pipeline 管道**: FrameQueue → VADWorker → SpeechEventQueue → AsrDispatcherLoop → AsrSession worker → ResultCoordinator(保序/LLM) → ResultQueue → eventDispatcher → 主线程
+- **分发/回收等待**: `AsrDispatcherLoop` 用 `ThreadSafeQueue::WaitPop`（上限 500ms，事件到达即醒）替代忙等，`Pause()` 先 `Stop()` 唤醒等待者；会话 join 等 `WorkerCompletion` 条件变量，不做固定间隔轮询
+- **ASR 后端注册表**: `src/addon/backend_registry.h` 的 `kAsrBackends` 是后端名、子配置路径、INI 文件名、引擎类型、本地标志、状态槽与 AutoCommit 能力的唯一来源；数组顺序即配置枚举 `Enum/0..N`
+- **测试源码复用**: 共享测试源码用 OBJECT library 只编译一次；网络/文件/等待夹具在 `tests/support/`，model_gui 的安装器与检查器 runner 共用 `QProcessRunner` 基类
 - **WS 收发有界**: 收包用 `WsFrameReceiver`（跨分片保留前缀）；发送用 `SendWsMessage` + `WsDeadline`（单次预算）；`End()` 武装 `WsEndBudget`（总预算）保证收尾路径在 `SessionReaper` 的 15s join 内收敛，且 End 后不重连
 - **Config 热加载**: `setConfig()` → `voiceinput.conf` 保存 + `pipeline_->SetConfig()` + 按需 `ReloadAsrBackend()`
 - **交互方式**: 切换到 Voice Input 即启动 pipeline；VAD 检测到人声分段，静音后提交 ASR；主线程 eventDispatcher 接收结果 commit

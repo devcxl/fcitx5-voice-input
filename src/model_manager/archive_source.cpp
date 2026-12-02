@@ -88,16 +88,4 @@ ArchiveSourceResult ObtainPrivateArchive(const ModelSpec& spec,
     return {ArchiveSourceStatus::Ok, {}};
 }
 
-
-const char* ArchiveSourceStatusName(ArchiveSourceStatus status) {
-    switch (status) {
-        case ArchiveSourceStatus::Ok: return "ok";
-        case ArchiveSourceStatus::Cancelled: return "cancelled";
-        case ArchiveSourceStatus::DownloadFailed: return "download_failed";
-        case ArchiveSourceStatus::ArchiveMismatch: return "archive_mismatch";
-        case ArchiveSourceStatus::Internal: return "internal";
-    }
-    return "internal";
-}
-
 } // namespace fcitx::model_manager

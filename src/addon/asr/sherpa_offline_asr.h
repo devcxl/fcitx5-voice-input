@@ -35,8 +35,6 @@ public:
     SherpaOfflineRecognizerHolder& operator=(
         const SherpaOfflineRecognizerHolder&) = delete;
 
-    const SherpaOnnxOfflineRecognizer* Raw() const { return recognizer_; }
-
     /// 整段音频离线解码（Accept + Decode + GetResult），一次调用完成。
     /// 返回转写文本；失败、取消或空音频返回空串。
     std::string Transcribe(const float* pcm, size_t frames,

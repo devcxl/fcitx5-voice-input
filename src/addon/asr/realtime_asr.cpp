@@ -9,8 +9,9 @@
 #include <fcitx-utils/log.h>
 
 #include "protocol/realtime_protocol.h"
-#include "utils/asr_worker_boundary.h"
 #include "utils/curl_resources.h"
+#include "utils/pcm_convert.h"
+#include "utils/ws_connect.h"
 #include "utils/ws_frame_receiver.h"
 #include "utils/ws_frame_sender.h"
 
@@ -35,26 +36,14 @@ bool SendWebSocketText(CURL* curl, const std::string& data,
     return SendWsMessage(curl, data, CURLWS_TEXT, abort, kLogTag, deadline);
 }
 
-void CloseWebSocket(CURL* curl) {
-    if (!curl) return;
-    size_t sent = 0;
-    CURLcode res = curl_ws_send(curl, "", 0, &sent, 0, CURLWS_CLOSE);
-    if (res != CURLE_OK)
-        FCITX_WARN() << "[voice-input:realtime] WS close failed: "
-                     << curl_easy_strerror(res);
-}
-
 } // namespace
 
 // ── RealtimeAsrSession ────────────────────────────────────────
 
 RealtimeAsrSession::RealtimeAsrSession(const AsrEngine::Config& config,
                                        AsrSession::ErrorCallback errorCb,
-                                       uint64_t sessionId) {
-    state_->sessionId = sessionId;
-    errorCb_ = std::move(errorCb);
-    audioChunks_ = std::make_shared<ThreadSafeQueue<std::vector<int16_t>>>(512);
-
+                                       uint64_t sessionId)
+    : QueuedStreamingAsrSession(std::move(errorCb), sessionId, kLogTag) {
     // 由 baseUrl（https://api.openai.com/v1）派生 wss 端点
     std::string base = config.apiEndpoint;
     if (!base.empty()) {
@@ -79,63 +68,6 @@ RealtimeAsrSession::RealtimeAsrSession(const AsrEngine::Config& config,
 
     FCITX_DEBUG() << "[voice-input:realtime] Init session=" << sessionId
                   << " endpoint=" << endpoint_;
-}
-
-RealtimeAsrSession::~RealtimeAsrSession() {
-    Cancel();
-    JoinWithTimeout(5s);
-}
-
-void RealtimeAsrSession::StartWorker() {
-    if (!state_->finished && !workerThread_) {
-        auto self = std::static_pointer_cast<RealtimeAsrSession>(shared_from_this());
-        state_->workerDone.store(false, std::memory_order_release);
-        workerThread_ = std::make_unique<std::thread>([self]() {
-            RunAsrWorker(*self->state_, kLogTag, self->errorCb_,
-                         [self] { self->WorkerLoop(); },
-                         [self] { self->PublishFinal({}); });
-        });
-    }
-}
-
-void RealtimeAsrSession::FeedAudio(const float* pcm, size_t frames) {
-    if (state_->cancelled || state_->finished) return;
-    if (!audioChunks_) return;
-    std::vector<int16_t> chunk(frames);
-    for (size_t i = 0; i < frames; ++i) {
-        float s = std::clamp(pcm[i], -1.0f, 1.0f);
-        chunk[i] = static_cast<int16_t>(s * 32767.0f);
-    }
-    audioChunks_->Push(std::move(chunk));
-}
-
-void RealtimeAsrSession::End() {
-    // 先武装 End 总预算，再置 finished：worker 可能在任一时刻观察到 finished，
-    // 提前武装可保证它读到的预算已经生效。
-    endBudget_.Arm();
-    state_->finished = true;
-    if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
-}
-
-void RealtimeAsrSession::Cancel() {
-    state_->cancelled = true;
-    if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
-}
-
-void RealtimeAsrSession::JoinWithTimeout(std::chrono::milliseconds timeout) {
-    if (workerThread_ && workerThread_->joinable()) {
-        if (workerThread_->get_id() == std::this_thread::get_id()) {
-            // worker 持有最后一个会话引用时，析构会在自身线程执行，不能 join 自身。
-            workerThread_->detach();
-        } else if (WaitForWorkerCompletion(state_->workerDone, timeout)) {
-            workerThread_->join();
-        } else {
-            FCITX_WARN() << "[voice-input:realtime] Join timeout session="
-                         << state_->sessionId;
-            workerThread_->detach();
-        }
-    }
-    workerThread_.reset();
 }
 
 void RealtimeAsrSession::WorkerLoop() {
@@ -172,19 +104,10 @@ void RealtimeAsrSession::WorkerLoop() {
         }
         // GA 接口无需 OpenAI-Beta 头
 
-        curl_easy_setopt(curl, CURLOPT_URL, endpoint_.c_str());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.Get());
-        curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
-        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-        curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
-        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         // 建连也响应 finished：End() 后重试连接没有意义，应立即交出终态
         // （否则每次重连都要等满 CONNECTTIMEOUT，worker 会被 reaper detach）
         connectAbort_ = WsAbort::CancelOrFinished(state_->cancelled, state_->finished);
-        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, WsAbortProgressCallback);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &connectAbort_);
+        ConfigureWsConnect(curl, endpoint_.c_str(), headers.Get(), connectAbort_);
 
         CURLcode connectResult = curl_easy_perform(curl);
 
@@ -353,12 +276,12 @@ void RealtimeAsrSession::WorkerLoop() {
                 // 16k int16 → 24k float → 24k int16
                 std::vector<float> f16(chunk.size());
                 for (size_t i = 0; i < chunk.size(); ++i)
-                    f16[i] = static_cast<float>(chunk[i]) / 32768.0f;
+                    f16[i] = Int16ToFloat(chunk[i]);
                 std::vector<float> f24;
                 Upsample16kTo24k(f16, f24);
                 std::vector<int16_t> i24(f24.size());
                 for (size_t i = 0; i < f24.size(); ++i)
-                    i24[i] = static_cast<int16_t>(std::clamp(f24[i], -1.0f, 1.0f) * 32767.0f);
+                    i24[i] = FloatToInt16(f24[i]);
                 pending24k.insert(pending24k.end(), i24.begin(), i24.end());
             }
 
@@ -425,7 +348,7 @@ void RealtimeAsrSession::WorkerLoop() {
             std::this_thread::sleep_for(5ms);
         }
 
-        CloseWebSocket(curl);
+        CloseWebSocket(curl, kLogTag);
         connection.reset();
 
         if (state_->cancelled || terminal_.IsPublished()) break;
@@ -466,22 +389,9 @@ bool RealtimeAsrEngine::Init(const Config& config) {
 }
 
 AsrSessionStart RealtimeAsrEngine::StartSession() {
-    uint64_t sid;
-    std::optional<uint64_t> cancelledSessionId;
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
-        sid = NextSessionId();
-    }
-
-    auto session = std::make_shared<RealtimeAsrSession>(config_, errorCb_, sid);
-    session->SetResultCallback(resultCb_);
-
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        sessions_[sid] = session;
-    }
-    return {std::move(session), cancelledSessionId};
+    return StartSessionWith([this](uint64_t sid) {
+        return std::make_shared<RealtimeAsrSession>(config_, errorCb_, sid);
+    });
 }
 
 } // namespace fcitx

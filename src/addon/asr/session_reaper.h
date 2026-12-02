@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <chrono>
 #include <memory>
 #include <thread>
 
@@ -21,8 +20,6 @@ public:
     SessionReaper& operator=(const SessionReaper&) = delete;
 
     void Add(std::shared_ptr<AsrSession> session);
-    void DrainAll();
-    bool IsRunning() const { return running_.load(); }
 
 private:
     void ReaperLoop();
@@ -30,7 +27,6 @@ private:
     ThreadSafeQueue<std::shared_ptr<AsrSession>> reapQueue_;
     std::unique_ptr<std::thread> thread_;
     std::atomic<bool> running_{false};
-    std::atomic<size_t> pending_{0};
 };
 
 } // namespace fcitx

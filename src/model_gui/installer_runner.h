@@ -12,18 +12,17 @@
 
 #include "installer_protocol.h"
 #include "model_kind.h"
-
-class QProcess;
-class QTimer;
+#include "qprocess_runner.h"
 
 namespace fcitx::voiceinput {
 
 /// 运行 voice-input-model-installer（子进程）。
 ///
-/// 只负责启动、逐行解析 stdout JSON Lines、转发 stderr 日志、取消收尾；
-/// 不生成任何用户可见文案。程序路径来自构建期注入的绝对路径
+/// 进程生命周期（可执行性检查、启动/信号接线、输出分帧、取消宽限）由
+/// QProcessRunner 负责；本类只做 stdout JSON Lines 解析、stderr 日志转发与
+/// 安装结果映射，不生成任何用户可见文案。程序路径来自构建期注入的绝对路径
 /// （VOICE_INPUT_MODEL_INSTALLER），不依赖 PATH。
-class InstallerRunner : public QObject {
+class InstallerRunner : public QProcessRunner {
     Q_OBJECT
 public:
     struct Result {
@@ -51,12 +50,6 @@ public:
     explicit InstallerRunner(QString program, QObject *parent = nullptr);
     ~InstallerRunner() override;
 
-    QString program() const { return program_; }
-    /// 安装器路径是否可用（绝对路径 + 存在 + 可执行）。
-    bool isProgramUsable(QString *reason = nullptr) const;
-
-    bool isRunning() const;
-
     /// archivePath 为空表示按清单 URL 下载；非空表示从官方压缩包安装。
     bool start(ModelKind kind, const QString &archivePath, QString *error);
 
@@ -80,24 +73,16 @@ Q_SIGNALS:
     void finished(const fcitx::voiceinput::InstallerRunner::Result &result);
 
 private:
-    void handleStdout();
-    void handleStderr();
-    void consumeLine(const QByteArray &line);
-    /// 汇总最终结果；emitSignal=false 时只记录到 lastResult_（自毁路径）。
-    void finalizeResult(int exitCode, int exitStatus, bool emitSignal);
-    void onProcessFinished(int exitCode, int exitStatus);
-    void onProcessError(int error);
-    void stopProcess(int killAfterMs);
-    void resetRunState();
+    void consumeStdoutLine(const QByteArray &line) override;
+    void consumeStderrLine(const QString &text) override;
+    void consumeStderrRemainder(const QString &text) override;
+    void resetRunState() override;
+    void onProgramUnavailable(const QString &reason) override;
+    QString onStartFailed(const QString &processError) override;
+    void handleKillTimeout() override;
+    void buildFinalResult(int exitCode, int exitStatus,
+                          bool emitSignal) override;
 
-    QString program_;
-    QProcess *process_ = nullptr;
-    QTimer *killTimer_ = nullptr;
-    QByteArray stdoutBuffer_;
-    QByteArray stderrBuffer_;
-    bool running_ = false;
-    bool cancelRequested_ = false;
-    bool shuttingDown_ = false;
     bool killedByTimeout_ = false;
     bool sawResult_ = false;
     bool resultOk_ = false;

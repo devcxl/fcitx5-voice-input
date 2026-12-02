@@ -7,6 +7,8 @@
 
 #include <fcitx-utils/log.h>
 
+#include "utils/pcm_convert.h"
+
 #ifdef ENABLE_SILERO_VAD
 #include <onnxruntime_cxx_api.h>
 #endif
@@ -104,12 +106,9 @@ float SileroVad::Predict(const int16_t* pcm, size_t samples) {
     auto* memoryInfo = static_cast<Ort::MemoryInfo*>(memoryInfo_);
 
     // Convert int16 → float and prepend context
-    static constexpr float kInt16ToFloat = 1.0f / 32768.0f;
-
     std::copy(context_.begin(), context_.end(), input_.begin());
     for (size_t i = 0; i < samples; ++i) {
-        input_[kContextSamples + i] =
-            static_cast<float>(pcm[i]) * kInt16ToFloat;
+        input_[kContextSamples + i] = Int16ToFloat(pcm[i]);
     }
 
     std::array<int64_t, 2> inputShape{1, kEffectiveSamples};

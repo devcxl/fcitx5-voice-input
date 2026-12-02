@@ -1,39 +1,28 @@
 #pragma once
 
-#include <atomic>
 #include <cstdint>
-#include <memory>
 #include <string>
-#include <thread>
-#include <vector>
 
 #include "asr_engine.h"
-#include "asr_session.h"
-#include "utils/thread_safe_queue.h"
-#include "utils/ws_frame_sender.h"
+#include "streaming_asr_session.h"
 
 namespace fcitx {
 
-class VolcengineAsrSession : public AsrSession {
+class VolcengineAsrSession : public QueuedStreamingAsrSession {
 public:
     VolcengineAsrSession(const AsrEngine::Config& config,
                          AsrSession::ErrorCallback errorCb,
                          uint64_t sessionId);
-    ~VolcengineAsrSession() override;
 
-    void FeedAudio(const float* pcm, size_t frames) override;
-    void End() override;
-    void Cancel() override;
-    void JoinWithTimeout(std::chrono::milliseconds timeout) override;
-    void StartWorker() override;
-
-private:
-    void WorkerLoop();
-    void PublishFinal(const std::string& transcript) {
+protected:
+    void WorkerLoop() override;
+    void PublishFinal(const std::string& transcript) override {
         if (state_->cancelled || finalPublished_) return;
         finalPublished_ = true;
         if (resultCb_) resultCb_(transcript, true, state_->sessionId);
     }
+
+private:
     bool finalPublished_ = false; // worker-only, includes exceptional exits
 
     // Config snapshot (copied at construction, safe for worker)
@@ -50,14 +39,6 @@ private:
     bool enableDdc_ = false;
     bool enableNonstream_ = true;
     int endWindowMs_ = 800;
-
-    std::shared_ptr<ThreadSafeQueue<std::vector<int16_t>>> audioChunks_;
-    std::unique_ptr<std::thread> workerThread_;
-
-    // End 路径总预算（跨线程：End() 武装，worker 读取）
-    WsEndBudget endBudget_;
-    // 建连中止条件（clientp 生命周期需覆盖 curl_easy_perform）
-    WsAbort connectAbort_;
 };
 
 class VolcengineAsrEngine : public AsrEngine {

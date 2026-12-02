@@ -11,11 +11,11 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
-#include <functional>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <curl/curl.h>
@@ -23,6 +23,7 @@
 #include "asr/mistral_asr.h"
 #include "support/mistral_ws_server.h"
 #include "support/mistral_session_observer.h"
+#include "support/test_wait.h"
 
 namespace {
 
@@ -42,13 +43,10 @@ bool SupportsWebSocket() {
     return false;
 }
 
-bool WaitFor(const std::function<bool()>& predicate, std::chrono::milliseconds timeout) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (std::chrono::steady_clock::now() < deadline) {
-        if (predicate()) return true;
-        std::this_thread::sleep_for(2ms);
-    }
-    return predicate();
+// 沿用原夹具“到期后再取样一次谓词”的语义与 2ms 轮询节奏。
+template <typename Predicate>
+bool WaitFor(Predicate predicate, std::chrono::milliseconds timeout) {
+    return test_support::WaitForWithFinalProbe(std::move(predicate), timeout, 2ms);
 }
 
 using SessionPtr = std::shared_ptr<fcitx::MistralAsrSession>;

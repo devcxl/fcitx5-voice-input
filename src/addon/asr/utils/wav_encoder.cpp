@@ -3,6 +3,8 @@
 #include <cstring>
 #include <vector>
 
+#include "utils/pcm_convert.h"
+
 namespace fcitx {
 namespace {
 
@@ -37,10 +39,7 @@ std::vector<uint8_t> FloatPcmToWav(const float* pcm, size_t frames) {
 
     auto* samplePtr = reinterpret_cast<int16_t*>(wav.data() + sizeof(WavHeader));
     for (size_t i = 0; i < frames; ++i) {
-        float s = pcm[i];
-        if (s < -1.0f) s = -1.0f;
-        if (s > 1.0f) s = 1.0f;
-        samplePtr[i] = static_cast<int16_t>(s * 32767.0f);
+        samplePtr[i] = FloatToInt16(pcm[i]);
     }
     return wav;
 }

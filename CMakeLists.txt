@@ -253,6 +253,7 @@ set(ADDON_SOURCES
     src/addon/asr/utils/chat_asr_request.cpp
     src/model_manager/model_catalog.cpp
     src/model_manager/model_paths.cpp
+    src/model_manager/model_verify.h
     src/model_manager/sha256.cpp
     src/addon/llm/llm_client.cpp
 )
@@ -274,6 +275,8 @@ set(ADDON_HEADERS
     src/addon/vad/silero_vad.h
     src/addon/asr/asr_engine.h
     src/addon/asr/asr_session.h
+    src/addon/asr/batch_asr_session.h
+    src/addon/asr/streaming_asr_session.h
     src/addon/asr/session_reaper.h
     src/addon/pipeline/ordered_result_buffer.h
     src/addon/pipeline/result_coordinator.h
@@ -287,11 +290,17 @@ set(ADDON_HEADERS
     src/addon/asr/sherpa_offline_asr.h
     src/addon/llm/llm_client.h
     src/addon/pipeline/pipeline.h
+    src/addon/backend_registry.h
     src/addon/utils/audio_buffer.h
+    src/addon/utils/pcm_convert.h
+    src/addon/utils/timing.h
     src/addon/utils/thread_safe_queue.h
     src/addon/asr/utils/base64.h
     src/addon/asr/utils/curl_callbacks.h
+    src/addon/asr/utils/multipart_form.h
+    src/addon/asr/utils/text_utils.h
     src/addon/asr/utils/wav_encoder.h
+    src/addon/asr/utils/ws_connect.h
     src/addon/asr/utils/sherpa_paths.h
     src/addon/asr/utils/chat_asr_request.h
 )

@@ -7,32 +7,32 @@
 //   * session.update 的 session.audio_format 必须精确为 pcm_s16le / 16000Hz；
 //   * input_audio.append 先于 input_audio.flush 先于 input_audio.end；
 // 并在脚本化时机回发服务端事件（session.created / delta / segment / done /
-// error）或直接关闭连接。帧编码与握手校验复用 fake_ws_server.h，不重复实现。
+// error）或直接关闭连接。帧编码与握手校验复用 fake_ws_server.h，socket 原语
+// 复用 socket_util.h，不重复实现。
 //
 // 有界与并发安全：收发用 SO_RCVTIMEO/SO_SNDTIMEO，循环轮询 stopping_，任何
 // 阻塞调用都不会无限等待；Stop() 通过 shutdown(listenFd) 打断 accept()，服务
 // 线程自行 close() 其接受的连接，Stop() 从不触碰该 fd，避免 fd 复用竞态。
 // 观测字段用原子量/互斥量，可在 worker 运行时安全轮询。
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/time.h>
 #include <unistd.h>
 
 #include <array>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
-#include <cstring>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <json/json.h>
 
 #include "fake_ws_server.h"
+#include "socket_util.h"
 
 namespace mistral_fixture {
 
@@ -66,21 +66,8 @@ public:
     void SetCloseDeltaText(std::string text) { closeDeltaText_ = std::move(text); }
 
     bool Start() {
-        listenFd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+        listenFd_ = fcitxws::ListenLoopback(8, port_);
         if (listenFd_ < 0) return false;
-        int one = 1;
-        ::setsockopt(listenFd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        sockaddr_in addr{};
-        addr.sin_family = AF_INET;
-        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        addr.sin_port = 0;
-        if (::bind(listenFd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0)
-            return false;
-        socklen_t len = sizeof(addr);
-        if (::getsockname(listenFd_, reinterpret_cast<sockaddr*>(&addr), &len) != 0)
-            return false;
-        port_ = ntohs(addr.sin_port);
-        if (::listen(listenFd_, 8) != 0) return false;
         thread_ = std::thread([this] { Serve(); });
         return true;
     }
@@ -121,45 +108,9 @@ public:
     }
 
 private:
-    bool ReadRequest(int fd, std::string& request) {
-        std::array<char, 4096> buf{};
-        while (!stopping_.load() && request.find("\r\n\r\n") == std::string::npos) {
-            const ssize_t n = ::recv(fd, buf.data(), buf.size(), 0);
-            if (n > 0) { request.append(buf.data(), size_t(n)); continue; }
-            if (n == 0) return false;
-            if (errno == EINTR) continue;
-            if (errno == EAGAIN || errno == EWOULDBLOCK) continue;
-            return false;
-        }
-        return request.find("\r\n\r\n") != std::string::npos;
-    }
-
-    bool SendAll(int fd, const uint8_t* data, size_t size) {
-        size_t off = 0;
-        while (off < size) {
-            if (stopping_.load()) return false;
-            const ssize_t n = ::send(fd, data + off, size - off, MSG_NOSIGNAL);
-            if (n > 0) { off += size_t(n); continue; }
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
-            return false;
-        }
-        return true;
-    }
-
-    bool SendRaw(int fd, const std::string& data) {
-        return SendAll(fd, reinterpret_cast<const uint8_t*>(data.data()), data.size());
-    }
-
     bool SendText(int fd, const std::string& payload) {
         const auto frame = fcitxws::EncodeTextFrame(payload);
-        return SendAll(fd, frame.data(), frame.size());
-    }
-
-    void SleepInterruptible(std::chrono::milliseconds total) {
-        const auto deadline = std::chrono::steady_clock::now() + total;
-        while (!stopping_.load() && std::chrono::steady_clock::now() < deadline)
-            std::this_thread::sleep_for(5ms);
+        return fcitxws::SendAll(fd, frame.data(), frame.size(), stopping_);
     }
 
     static std::string HttpErrorResponse(long status) {
@@ -168,21 +119,16 @@ private:
     }
 
     bool SendHandshake(int fd, const std::string& request) {
-        std::string key;
-        const size_t pos = request.find("Sec-WebSocket-Key:");
-        if (pos != std::string::npos) {
-            size_t start = pos + std::strlen("Sec-WebSocket-Key:");
-            while (start < request.size() && request[start] == ' ') ++start;
-            const size_t end = request.find("\r\n", start);
-            key = request.substr(start, end - start);
-        }
+        const std::string key = fcitxws::HeaderValue(request, "Sec-WebSocket-Key:");
         fcitxws::Sha1 sha;
         const auto digest =
             sha.Digest(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
         const std::string accept = fcitxws::Base64(digest.data(), digest.size());
-        return SendRaw(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-                           "Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept +
-                           "\r\n\r\n");
+        return fcitxws::SendRaw(
+            fd,
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            "Connection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n",
+            stopping_);
     }
 
     static bool TryPopFrame(std::vector<uint8_t>& buf, uint8_t& opcode,
@@ -250,7 +196,7 @@ private:
             event["type"] = "transcription.text.delta";
             event["text"] = closeDeltaText_;
             SendText(fd, Serialize(event));
-            SleepInterruptible(120ms);
+            fcitxws::SleepInterruptible(120ms, stopping_);
             ::shutdown(fd, SHUT_RDWR);  // 模拟服务端在终态前直接断链
             return false;
         }
@@ -285,13 +231,10 @@ private:
     }
 
     void HandleConnection(int fd) {
-        timeval rcv{0, 100000};
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv, sizeof(rcv));
-        timeval snd{0, 100000};
-        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd, sizeof(snd));
+        fcitxws::SetSocketTimeouts(fd, 100ms, 100ms);
 
         std::string request;
-        if (!ReadRequest(fd, request)) return;
+        if (!fcitxws::ReadHttpRequest(fd, request, stopping_)) return;
 
         {
             std::lock_guard<std::mutex> lock(stringsMutex_);
@@ -299,13 +242,8 @@ private:
             const size_t secondSpace = request.find(' ', firstSpace + 1);
             if (firstSpace != std::string::npos && secondSpace != std::string::npos)
                 path_ = request.substr(firstSpace + 1, secondSpace - firstSpace - 1);
-            const size_t authPos = request.find("Authorization:");
-            if (authPos != std::string::npos) {
-                size_t start = authPos + std::strlen("Authorization:");
-                while (start < request.size() && request[start] == ' ') ++start;
-                const size_t end = request.find("\r\n", start);
-                auth_ = request.substr(start, end - start);
-            }
+            if (request.find("Authorization:") != std::string::npos)
+                auth_ = fcitxws::HeaderValue(request, "Authorization:");
         }
 
         if (scenario_ == Scenario::HttpError) {
@@ -316,7 +254,7 @@ private:
                 while (!stopping_.load()) std::this_thread::sleep_for(20ms);
                 return;
             }
-            SendRaw(fd, HttpErrorResponse(httpStatus_));
+            fcitxws::SendRaw(fd, HttpErrorResponse(httpStatus_), stopping_);
             lastStatusSent_.store(httpStatus_);
             return;
         }
@@ -325,7 +263,8 @@ private:
         handshakeSent_.store(true);
 
         if (sendCreated_) {
-            if (createdDelay_.count() > 0) SleepInterruptible(createdDelay_);
+            if (createdDelay_.count() > 0)
+                fcitxws::SleepInterruptible(createdDelay_, stopping_);
             // Sequence numbers at processing time alone cannot catch a client
             // that sent update while created was delayed: inspect buffered IO.
             uint8_t earlyByte;

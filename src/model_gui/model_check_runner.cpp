@@ -5,9 +5,10 @@
  */
 #include "model_check_runner.h"
 
-#include <QFileInfo>
 #include <QProcess>
 #include <QTimer>
+
+#include <utility>
 
 namespace fcitx::voiceinput {
 
@@ -15,109 +16,30 @@ namespace {
 
 /// 宽限后强杀：检查是只读操作，被取消时无需长时间等待。
 constexpr int kCancelKillDelayMs = 3000;
+/// stderr 诊断尾部上限：足够定位校验失败，又不会把结果字符串撑得过大。
 constexpr int kStderrTailLimit = 4096;
 
 } // namespace
 
 ModelCheckRunner::ModelCheckRunner(QString program, QObject *parent)
-    : QObject(parent), program_(std::move(program)),
-      process_(new QProcess(this)), timeoutTimer_(new QTimer(this)) {
+    : QProcessRunner(std::move(program), parent),
+      timeoutTimer_(new QTimer(this)) {
     qRegisterMetaType<ModelCheckResult>("fcitx::voiceinput::ModelCheckResult");
 
     timeoutTimer_->setSingleShot(true);
     connect(timeoutTimer_, &QTimer::timeout, this, [this]() {
-        if (process_->state() != QProcess::NotRunning) {
+        if (process()->state() != QProcess::NotRunning) {
             timedOut_ = true;
-            process_->kill();
+            process()->kill();
         }
     });
-
-    process_->setProcessChannelMode(QProcess::SeparateChannels);
-    connect(process_, &QProcess::readyReadStandardOutput, this,
-            &ModelCheckRunner::handleStdout);
-    connect(process_, &QProcess::readyReadStandardError, this,
-            &ModelCheckRunner::handleStderr);
-    connect(process_,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this](int exitCode, QProcess::ExitStatus status) {
-                finalize(exitCode, static_cast<int>(status), !shuttingDown_);
-            });
-    connect(process_, &QProcess::errorOccurred, this,
-            [this](QProcess::ProcessError error) {
-                if (!running_) {
-                    return;
-                }
-                if (error == QProcess::FailedToStart) {
-                    running_ = false;
-                    timeoutTimer_->stop();
-                    ModelCheckResult result;
-                    result.detail = process_->errorString();
-                    result.exitCode = -1;
-                    lastResult_ = result;
-                    if (!shuttingDown_) {
-                        Q_EMIT finished(result);
-                    }
-                }
-            });
 }
 
 ModelCheckRunner::~ModelCheckRunner() { cancelAndWait(); }
 
-bool ModelCheckRunner::isProgramUsable(QString *reason) const {
-    if (program_.isEmpty()) {
-        if (reason) {
-            *reason = QStringLiteral("empty");
-        }
-        return false;
-    }
-    const QFileInfo info(program_);
-    if (!info.isAbsolute()) {
-        if (reason) {
-            *reason = QStringLiteral("not_absolute");
-        }
-        return false;
-    }
-    if (!info.exists()) {
-        if (reason) {
-            *reason = QStringLiteral("missing");
-        }
-        return false;
-    }
-    if (!info.isExecutable()) {
-        if (reason) {
-            *reason = QStringLiteral("not_executable");
-        }
-        return false;
-    }
-    return true;
-}
-
-bool ModelCheckRunner::isRunning() const {
-    return running_ && process_->state() != QProcess::NotRunning;
-}
-
 bool ModelCheckRunner::start(ModelKind kind, int timeoutMs) {
-    if (isRunning()) {
-        return false;
-    }
-    if (!isProgramUsable()) {
-        return false;
-    }
-
-    resetRunState();
-    running_ = true;
-
-    process_->setProgram(program_);
-    process_->setArguments(
-        {QStringLiteral("--check-model"), ModelKindInstallerArg(kind)});
-    process_->start();
-
-    if (!process_->waitForStarted(3000)) {
-        running_ = false;
-        ModelCheckResult result;
-        result.detail = process_->errorString();
-        lastResult_ = result;
-        Q_EMIT finished(result);
+    if (!startProcess(
+            {QStringLiteral("--check-model"), ModelKindInstallerArg(kind)})) {
         return false;
     }
 
@@ -126,91 +48,22 @@ bool ModelCheckRunner::start(ModelKind kind, int timeoutMs) {
     return true;
 }
 
-void ModelCheckRunner::cancel() {
-    if (!running_) {
-        return;
-    }
-    process_->terminate();
-    QTimer::singleShot(kCancelKillDelayMs, this, [this]() {
-        if (process_->state() != QProcess::NotRunning) {
-            process_->kill();
-        }
-    });
-}
+void ModelCheckRunner::cancel() { requestCancel(kCancelKillDelayMs); }
 
 void ModelCheckRunner::cancelAndWait(int graceMs) {
-    if (!running_ && process_->state() == QProcess::NotRunning) {
-        return;
-    }
-    shuttingDown_ = true;
-    timeoutTimer_->stop();
-
-    if (process_->state() != QProcess::NotRunning) {
-        process_->terminate();
-        if (!process_->waitForFinished(graceMs)) {
-            process_->kill();
-            process_->waitForFinished(1000);
-        }
-    }
-    if (running_) {
-        finalize(process_->exitCode(), static_cast<int>(process_->exitStatus()),
-                 false);
-    }
-    running_ = false;
+    cancelAndWaitInternal(graceMs);
 }
 
 void ModelCheckRunner::resetRunState() {
-    stdoutBuffer_.clear();
-    stderrBuffer_.clear();
+    QProcessRunner::resetRunState();
     stderrTail_.clear();
-    shuttingDown_ = false;
     timedOut_ = false;
     sawStatus_ = false;
     parsed_ = ModelCheckResult{};
     lastResult_ = ModelCheckResult{};
 }
 
-void ModelCheckRunner::handleStdout() {
-    stdoutBuffer_ += process_->readAllStandardOutput();
-    while (true) {
-        const int newline = stdoutBuffer_.indexOf('\n');
-        if (newline < 0) {
-            break;
-        }
-        QByteArray line = stdoutBuffer_.left(newline);
-        stdoutBuffer_.remove(0, newline + 1);
-        if (line.endsWith('\r')) {
-            line.chop(1);
-        }
-        consumeLine(line);
-    }
-    if (stdoutBuffer_.size() > 64 * 1024) {
-        const auto chunk = stdoutBuffer_;
-        stdoutBuffer_.clear();
-        consumeLine(chunk);
-    }
-}
-
-void ModelCheckRunner::handleStderr() {
-    stderrBuffer_ += process_->readAllStandardError();
-    while (true) {
-        const int newline = stderrBuffer_.indexOf('\n');
-        if (newline < 0) {
-            break;
-        }
-        QByteArray line = stderrBuffer_.left(newline);
-        stderrBuffer_.remove(0, newline + 1);
-        const auto text = QString::fromUtf8(line).trimmed();
-        if (!text.isEmpty()) {
-            stderrTail_ += text + QLatin1Char('\n');
-            if (stderrTail_.size() > kStderrTailLimit) {
-                stderrTail_ = stderrTail_.right(kStderrTailLimit);
-            }
-        }
-    }
-}
-
-void ModelCheckRunner::consumeLine(const QByteArray &line) {
+void ModelCheckRunner::consumeStdoutLine(const QByteArray &line) {
     const auto text = QString::fromUtf8(line).trimmed();
     if (text.isEmpty()) {
         return;
@@ -219,10 +72,7 @@ void ModelCheckRunner::consumeLine(const QByteArray &line) {
     const auto event = ParseInstalledStatusLine(text);
     if (!event.recognized) {
         // stdout 只应承载协议事件；其余内容作为诊断保留，不改变状态。
-        stderrTail_ += text + QLatin1Char('\n');
-        if (stderrTail_.size() > kStderrTailLimit) {
-            stderrTail_ = stderrTail_.right(kStderrTailLimit);
-        }
+        appendStderrTail(text);
         return;
     }
 
@@ -236,23 +86,46 @@ void ModelCheckRunner::consumeLine(const QByteArray &line) {
     parsed_.source = event.source;
 }
 
-void ModelCheckRunner::finalize(int exitCode, int exitStatus, bool emitSignal) {
-    running_ = false;
-    timeoutTimer_->stop();
-
-    // 阻塞取消期间可能没机会触发 readyRead，这里统一取回。
-    stdoutBuffer_ += process_->readAllStandardOutput();
-    stderrBuffer_ += process_->readAllStandardError();
-    if (!stdoutBuffer_.isEmpty()) {
-        const auto rest = stdoutBuffer_;
-        stdoutBuffer_.clear();
-        consumeLine(rest);
+void ModelCheckRunner::consumeStderrLine(const QString &text) {
+    if (!text.isEmpty()) {
+        appendStderrTail(text);
     }
-    if (!stderrBuffer_.isEmpty()) {
-        stderrTail_ += QString::fromUtf8(stderrBuffer_).trimmed();
-        stderrBuffer_.clear();
-    }
+}
 
+void ModelCheckRunner::consumeStderrRemainder(const QString &text) {
+    // 收尾残余没有换行边界：保持原有拼接形态（不追加换行、不截断）。
+    stderrTail_ += text;
+}
+
+void ModelCheckRunner::appendStderrTail(const QString &text) {
+    stderrTail_ += text + QLatin1Char('\n');
+    if (stderrTail_.size() > kStderrTailLimit) {
+        stderrTail_ = stderrTail_.right(kStderrTailLimit);
+    }
+}
+
+QString ModelCheckRunner::onStartFailed(const QString &processError) {
+    ModelCheckResult result;
+    result.detail = processError;
+    result.exitCode = -1;
+    lastResult_ = result;
+    if (!isShuttingDown()) {
+        Q_EMIT finished(result);
+    }
+    // start() 没有错误出参，无需稳定错误码。
+    return {};
+}
+
+void ModelCheckRunner::handleFinished(int exitCode, int exitStatus) {
+    // 保持既有分发语义：不检查 running_；阻塞收尾后迟到的 finished 只覆盖
+    // lastResult，不会重复发信号（shuttingDown_ 仍为 true）。
+    finishRun(exitCode, exitStatus, !isShuttingDown());
+}
+
+void ModelCheckRunner::stopAuxTimers() { timeoutTimer_->stop(); }
+
+void ModelCheckRunner::buildFinalResult(int exitCode, int exitStatus,
+                                        bool emitSignal) {
     ModelCheckResult result;
     result.exitCode = exitCode;
 

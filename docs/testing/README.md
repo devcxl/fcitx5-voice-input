@@ -14,6 +14,12 @@ ctest --test-dir build --output-on-failure
 
 CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `BUILD_TESTS` 并执行 `ctest`；多发行版 build 矩阵不重复跑测试。
 
+## 测试源码组织
+
+- 共享源码用 OBJECT library 只编译一次：`tests/CMakeLists.txt` 的 `model_manager_test_objects`（6 个 `model_manager_*` 测试）与 `ws_asr_test_objects`（WS 会话共享的 ASR/Base64 源码）；`src/model_gui/tests/CMakeLists.txt` 的 `model_gui_test_shared_objects`（`plugin_test` / `poll_test` 共用的 GUI 源码）。目标专属定义（如 `VOICE_INPUT_MODEL_INSTALLER`）仍留在各自目标内编译。
+- 共享测试夹具在 `tests/support/`：`socket_util.h` 提供假 WS 服务端的阻塞 socket 原语（超时兜底、可中断、`MSG_NOSIGNAL`），`test_wait.h` 提供有界轮询等待（含到期最终探测变体），`test_fs.h` 提供临时目录/文本读写/环境变量工具；协议交互与目录布局语义仍留在各自夹具头。
+- model_gui 的两个子进程使用者 `InstallerRunner` 与 `ModelCheckRunner` 继承同一 `QProcessRunner` 基类（可执行性校验、QProcess 接线、stdout/stderr 分行、取消与阻塞收尾）；协议解析与结果信号由子类保留。Qt 页面测试共用 `src/model_gui/tests/support/plugin_test_support.h` 的检查与临时脚本工具。
+
 ## 测试清单
 
 表按 `tests/CMakeLists.txt` 与 `src/model_gui/tests/CMakeLists.txt` 的 `add_test` 注册项维护；`*` 通配行对应同一测试可执行文件展开的多个场景用例，新增或删除测试须同步本表。
@@ -59,7 +65,7 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 - 涉及「永久阻塞」类缺陷的用例显式设置 `ctest` `TIMEOUT`（`ws_frame_reassembly_test` 120s、`ws_send_budget_test` 90s）：回归时表现为超时失败，而不是挂住 CI。
 - UI 测试链接本次构建的 addon，以 Linux ELF 符号替换隔离 `Pipeline` 启动/暂停/停止/采集状态和两个公开回调注册入口；不访问引擎私有状态，不启动录音/云端。每个用例使用构建目录下独立的 XDG 路径，不能读取真实用户配置。若改用 `-Bsymbolic` 等禁用符号替换的链接选项，需同步调整该测试边界。
 - 假录音库仅在构建目录，不安装或覆盖系统库；capture 测试子进程用 LD_LIBRARY_PATH 在真实 dlopen 边界加载。Pipeline 测试仅替换 VAD 模型入口及 ASR 引擎，不替换 Pipeline 编排；测试不能改变用户默认输入或应用路由。
-- WS 回归共用 `tests/support/fake_ws_server.h`：停用可中止收发/accept，join 后回收 socket；投递后保留连接，避免 EOF 触发的重连让未处理消息假通过。异常响应必须先观察 `workerDone` 再清理，不能先 Cancel 掩盖错误；回调观察值由共享测试夹具持有，超时也不能留下悬空捕获。
+- WS 回归共用 `tests/support/fake_ws_server.h`（底层 socket 原语由 `socket_util.h` 提供）：停用可中止收发/accept，join 后回收 socket；投递后保留连接，避免 EOF 触发的重连让未处理消息假通过。异常响应必须先观察 `workerDone` 再清理，不能先 Cancel 掩盖错误；回调观察值由共享测试夹具持有，超时也不能留下悬空捕获。
 - `ws_invalid_response_*` / `ws_worker_*` 缺少运行期 WS 能力时返回 77，由 CTest 明确记录为跳过，不能据此宣称后端已通过协议验证。
 - `mistral_session_*` 同样以 77 表示缺少 WS；交互夹具复用共用帧编码与握手工具，验证客户端发送事件，而不只预置返回文本。测试只覆盖本地协议/生命周期，真实 HTTP 拒绝的账户/模型原因必须结合更新后的状态码日志排查。
 

@@ -58,9 +58,6 @@ public:
         state_ = State::Idle;
     }
 
-    /// 当前是否处于「整条消息超限丢弃」状态（仅用于观测）。
-    bool Dropping() const { return state_ == State::Discarding; }
-
 private:
     enum class State {
         Idle,       // 两条消息之间

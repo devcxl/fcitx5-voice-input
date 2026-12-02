@@ -8,6 +8,7 @@
 //   - **有界复制**：从不信任路径属性，打开后以 fd 上的 fstat 判定类型与大小。
 //   - **不阻塞**：所有打开都带 O_NONBLOCK，FIFO/设备不会卡住调用方。
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -37,6 +38,11 @@ bool EnsureDirUnder(const std::string& path, const std::string& trustedBase,
 /// 返回目录绝对路径；失败返回空串并写 err。
 std::string MakeUniqueDir(const std::string& root, const std::string& label,
                           std::string* err);
+
+/// 把 data 的全部 len 字节写入 fd：处理短写与 EINTR。
+/// 只负责写入，不关闭 fd，也不保留部分写出的状态；失败返回 false。
+/// 写入 0 字节（无进展）也视为失败，避免无界循环。
+bool WriteAllFd(int fd, const void* data, size_t len);
 
 /// 有界复制的结果分类（供调用方映射为准确的对用户错误）。
 enum class CopyStatus {

@@ -58,7 +58,6 @@ public:
         const auto deadline = std::chrono::steady_clock::now() + total;
         deadlineTicks_.store(deadline.time_since_epoch().count(),
                              std::memory_order_release);
-        totalMs_.store(total.count(), std::memory_order_release);
     }
 
     bool Armed() const { return armed_.load(std::memory_order_acquire); }
@@ -76,10 +75,6 @@ public:
         return left.count() > 0 ? left : std::chrono::milliseconds::zero();
     }
 
-    std::chrono::milliseconds Total() const {
-        return std::chrono::milliseconds(totalMs_.load(std::memory_order_acquire));
-    }
-
     /// 供发送使用的截止时刻（未武装时返回一份全新的默认预算）。
     WsDeadline Deadline() const {
         return Armed() ? WsDeadline(Remaining()) : WsDeadline{};
@@ -88,7 +83,6 @@ public:
 private:
     std::atomic<bool> armed_{false};
     std::atomic<std::chrono::steady_clock::rep> deadlineTicks_{0};
-    std::atomic<std::chrono::steady_clock::rep> totalMs_{0};
 };
 
 /// WS 操作的中止条件（发送与建连共用）。

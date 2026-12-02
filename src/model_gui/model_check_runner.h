@@ -12,8 +12,8 @@
 
 #include "installer_protocol.h"
 #include "model_kind.h"
+#include "qprocess_runner.h"
 
-class QProcess;
 class QTimer;
 
 namespace fcitx::voiceinput {
@@ -39,20 +39,20 @@ struct ModelCheckResult {
 
 /// 异步执行 `voice-input-model-installer --check-model <id>`。
 ///
+/// 进程生命周期（可执行性检查、启动/信号接线、输出分帧、取消宽限）由
+/// QProcessRunner 负责；本类只解析 installed_status 事件、维护整体超时与
+/// 结果映射。
+///
 /// 设计约束：
 /// - 独立 QProcess，绝不与安装进程复用；不阻塞主线程，不在 GUI 内计算哈希；
 /// - 只采信安装器输出的 `installed_status` 事件；marker/文件存在性都不算数；
 /// - 超时/崩溃/输出异常一律 Unknown（界面显示"不可读/未知"）；
 /// - 析构与关窗路径必须确保子进程被回收。
-class ModelCheckRunner : public QObject {
+class ModelCheckRunner : public QProcessRunner {
     Q_OBJECT
 public:
     explicit ModelCheckRunner(QString program, QObject *parent = nullptr);
     ~ModelCheckRunner() override;
-
-    QString program() const { return program_; }
-    bool isProgramUsable(QString *reason = nullptr) const;
-    bool isRunning() const;
 
     /// 发起检查。timeoutMs 覆盖安装器按清单逐文件校验的最坏耗时。
     bool start(ModelKind kind, int timeoutMs = 60000);
@@ -71,19 +71,20 @@ Q_SIGNALS:
     void finished(const fcitx::voiceinput::ModelCheckResult &result);
 
 private:
-    void handleStdout();
-    void handleStderr();
-    void consumeLine(const QByteArray &line);
-    void finalize(int exitCode, int exitStatus, bool emitSignal);
-    void resetRunState();
+    void consumeStdoutLine(const QByteArray &line) override;
+    void consumeStderrLine(const QString &text) override;
+    void consumeStderrRemainder(const QString &text) override;
+    void resetRunState() override;
+    QString onStartFailed(const QString &processError) override;
+    void handleFinished(int exitCode, int exitStatus) override;
+    void stopAuxTimers() override;
+    void buildFinalResult(int exitCode, int exitStatus,
+                          bool emitSignal) override;
 
-    QString program_;
-    QProcess *process_ = nullptr;
+    /// 追加一行 stderr 到诊断尾部（有上限），保持校验失败时的可诊断性。
+    void appendStderrTail(const QString &text);
+
     QTimer *timeoutTimer_ = nullptr;
-    QByteArray stdoutBuffer_;
-    QByteArray stderrBuffer_;
-    bool running_ = false;
-    bool shuttingDown_ = false;
     bool timedOut_ = false;
     bool sawStatus_ = false;
     ModelCheckResult parsed_;

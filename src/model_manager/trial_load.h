@@ -39,8 +39,6 @@ enum class TrialStatus {
     Unavailable,
 };
 
-const char* TrialStatusName(TrialStatus status);
-
 struct TrialResult {
     TrialStatus status = TrialStatus::Ok;
     /// 子进程退出码（未正常退出时为 -1）。

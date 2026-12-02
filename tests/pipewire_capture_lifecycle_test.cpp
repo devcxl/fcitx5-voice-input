@@ -26,10 +26,10 @@
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <thread>
 
 #include "capture/pipewire_capture.h"
 #include "support/fake_pipewire.h"
+#include "support/test_wait.h"
 #include "types.h"
 #include "utils/thread_safe_queue.h"
 
@@ -119,19 +119,12 @@ int16_t Expected(float value) {
     return static_cast<int16_t>(clamped * 32767.0f);
 }
 
-template <typename Predicate>
-bool WaitFor(Predicate predicate, std::chrono::milliseconds timeout) {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    while (!predicate()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(1ms);
-    }
-    return true;
-}
+// 原夹具的显式超时与 1ms 轮询节奏保持不变。
+using test_support::WaitFor;
 
 bool PopFrame(ThreadSafeQueue<fcitx::AudioFrame>& queue, fcitx::AudioFrame& frame,
               std::chrono::milliseconds timeout = 2s) {
-    return WaitFor([&] { return queue.TryPop(frame); }, timeout);
+    return test_support::PopWithin(queue, frame, timeout);
 }
 
 // 场景 1：Start 产帧；暂停不销毁 stream、不填队列；恢复只交付新值且不重开。

@@ -337,20 +337,13 @@ bool SherpaOnnxAsrEngine::Init(const Config& config) {
 }
 
 AsrSessionStart SherpaOnnxAsrEngine::StartSession() {
-    std::lock_guard<std::mutex> lock(sessionsMutex_);
-    auto cancelledId = CancelOldestSessionIfLimitReachedLocked();
-
-    if (!holder_) {
-        FCITX_ERROR() << "[voice-input:sherpa_onnx] Cannot start session: holder is null";
-        return {nullptr, cancelledId};
-    }
-
-    const uint64_t sid = NextSessionId();
-    auto session = std::make_shared<SherpaOnnxAsrSession>(holder_, errorCb_, sid);
-    session->SetResultCallback(resultCb_);
-    sessions_[sid] = session;
-
-    return {session, cancelledId};
+    return StartSessionWith([this](uint64_t sid) -> std::shared_ptr<AsrSession> {
+        if (!holder_) {
+            FCITX_ERROR() << "[voice-input:sherpa_onnx] Cannot start session: holder is null";
+            return nullptr;
+        }
+        return std::make_shared<SherpaOnnxAsrSession>(holder_, errorCb_, sid);
+    });
 }
 
 #else // !HAVE_SHERPA_ONNX

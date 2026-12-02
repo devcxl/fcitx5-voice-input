@@ -26,8 +26,6 @@ enum class DownloadStatus {
     IoError,
 };
 
-const char* DownloadStatusName(DownloadStatus status);
-
 struct DownloadCallbacks {
     /// 进度：已下载字节 / 期望总字节。返回 false 表示中止。
     std::function<bool(uint64_t done, uint64_t total)> onProgress;

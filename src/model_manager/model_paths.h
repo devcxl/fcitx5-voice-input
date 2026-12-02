@@ -15,8 +15,19 @@
 
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace fcitx::model_manager {
+
+/// 按 '/' 切分路径，**只做切分**（纯函数、无 I/O、不做任何安全判定）。
+///
+/// 返回的视图指向 path 本身，调用方须保证 path 的生命周期覆盖返回值。
+/// 语义：
+///   - 保留空组件：绝对路径的首个空组件、`a//b` 的中间空组件、结尾 '/'
+///     产生的尾空组件都会出现在结果中；空串返回单个空组件；
+///   - 不区分绝对/相对路径，不判断 "."/".."、反斜杠与 NUL —— 这些安全语义
+///     由各调用方在遍历组件时逐条保持，切分本身不合并任何判定。
+std::vector<std::string_view> SplitPathComponents(std::string_view path);
 
 /// $XDG_DATA_HOME（仅接受绝对路径）；否则 $HOME/.local/share；
 /// 都不可用时返回空串。
