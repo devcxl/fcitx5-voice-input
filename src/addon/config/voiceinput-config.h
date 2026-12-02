@@ -1,11 +1,14 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 
 #include <fcitx-config/configuration.h>
 #include <fcitx-config/option.h>
 #include <fcitx-utils/i18n.h>
+
+#include "../backend_registry.h"
 
 namespace fcitx {
 
@@ -22,35 +25,16 @@ private:
 struct AsrBackendAnnotation : public EnumAnnotation {
     void dumpDescription(RawConfig &config) const {
         EnumAnnotation::dumpDescription(config);
-        config.setValueByPath("Enum/0", "openai");
-        config.setValueByPath("EnumI18n/0", _("OpenAI Compatible"));
-        config.setValueByPath("SubConfigPath/0",
-            "fcitx://config/addon/voiceinput/asr/openai");
-
-        config.setValueByPath("Enum/1", "volcengine");
-        config.setValueByPath("EnumI18n/1", _("Volcengine Doubao"));
-        config.setValueByPath("SubConfigPath/1",
-            "fcitx://config/addon/voiceinput/asr/volcengine");
-
-        config.setValueByPath("Enum/2", "mistral");
-        config.setValueByPath("EnumI18n/2", _("Mistral Realtime"));
-        config.setValueByPath("SubConfigPath/2",
-            "fcitx://config/addon/voiceinput/asr/mistral");
-
-        config.setValueByPath("Enum/3", "sherpa_onnx");
-        config.setValueByPath("EnumI18n/3", _("Sherpa-ONNX (Local Streaming)"));
-        config.setValueByPath("SubConfigPath/3",
-            "fcitx://config/addon/voiceinput/asr/sherpa_onnx");
-
-        config.setValueByPath("Enum/4", "sherpa_offline");
-        config.setValueByPath("EnumI18n/4", _("Sherpa-ONNX X-ASR (Local Non-streaming)"));
-        config.setValueByPath("SubConfigPath/4",
-            "fcitx://config/addon/voiceinput/asr/sherpa_offline");
-
-        config.setValueByPath("Enum/5", "deepseek");
-        config.setValueByPath("EnumI18n/5", _("DeepSeek ASR"));
-        config.setValueByPath("SubConfigPath/5",
-            "fcitx://config/addon/voiceinput/asr/deepseek");
+        // 枚举顺序由注册表决定，索引必须与 kAsrBackends 一致。
+        std::size_t index = 0;
+        for (const auto& backend : kAsrBackends) {
+            const std::string prefix = std::to_string(index);
+            config.setValueByPath("Enum/" + prefix, backend.name);
+            config.setValueByPath("EnumI18n/" + prefix, backend.i18nLabel());
+            config.setValueByPath("SubConfigPath/" + prefix,
+                                  AsrSubConfigUri(backend));
+            ++index;
+        }
     }
 };
 

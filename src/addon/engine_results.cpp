@@ -79,8 +79,10 @@ void VoiceInputEngine::PollResults() {
                                   << " pendingUid=" << pendingPreeditUtteranceId_;
                 }
             } else {
-                bool llmActive = openaiConfig_.llmEnabled.value()
-                              && !openaiConfig_.llmModel.value().empty();
+                const bool llmActive =
+                    IsLlmPostProcessingEnabled(openaiConfig_);
+                const bool autoCommit =
+                    AutoCommitForBackend(*config_.activeBackend);
                 FCITX_DEBUG() << "[voice-input] Preedit: uid=" << result.utteranceId
                              << " len=" << result.text.size()
                              << " llmActive=" << llmActive;
@@ -91,18 +93,6 @@ void VoiceInputEngine::PollResults() {
                     statusText_ = result.text;
                     ic->updateUserInterface(UserInterfaceComponent::StatusArea);
                     continue;
-                }
-
-                bool autoCommit = true;
-                const auto& backend = *config_.activeBackend;
-                if (backend == "openai") {
-                    autoCommit = openaiConfig_.autoCommit.value();
-                } else if (backend == "deepseek") {
-                    autoCommit = deepseekConfig_.autoCommit.value();
-                } else if (backend == "sherpa_onnx") {
-                    autoCommit = sherpaOnnxConfig_.autoCommit.value();
-                } else if (backend == "sherpa_offline") {
-                    autoCommit = sherpaOfflineConfig_.autoCommit.value();
                 }
 
                 if (llmActive) {

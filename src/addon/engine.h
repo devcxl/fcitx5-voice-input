@@ -22,6 +22,12 @@
 
 namespace fcitx {
 
+/// LLM 后处理是否启用。配置项位于 asr/openai 子配置，但跨所有 ASR 后端生效；
+/// ReloadLlmClient 与结果层必须使用同一判定。
+inline bool IsLlmPostProcessingEnabled(const OpenAIAsrConfig& config) {
+    return config.llmEnabled.value() && !config.llmModel.value().empty();
+}
+
 class VoiceInputEngine : public InputMethodEngineV2 {
 public:
     VoiceInputEngine(Instance* instance);
@@ -72,6 +78,14 @@ private:
                              const AsrModelIdentity& identity);
     /// 不再被选中的本地后端不能继续显示 ready/loading（会误报）。
     void ResetInactiveLocalStatuses(const std::string& activeBackend);
+
+    // 注册表槽位 → 具体成员。异构类型只能按槽位 switch（engine.cpp）。
+    Configuration* SubConfigForSlot(AsrConfigSlot slot);
+    const Configuration* SubConfigForSlot(AsrConfigSlot slot) const;
+    /// 后端名 → 本地模型只读状态镜像；云端后端返回 nullptr。
+    ModelRuntimeStatusConfig* ModelStatusForBackend(const std::string& backend);
+    /// 后端没有 AutoCommit 配置项时恒为 true（volcengine/mistral 现状）。
+    bool AutoCommitForBackend(const std::string& backend) const;
 
     Instance* instance_;
     std::unique_ptr<Pipeline> pipeline_;

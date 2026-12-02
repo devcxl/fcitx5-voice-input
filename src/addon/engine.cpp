@@ -26,6 +26,7 @@
 
 #include "engine.h"
 
+#include "backend_registry.h"
 #include "llm/llm_client.h"
 
 namespace fcitx {
@@ -124,12 +125,12 @@ VoiceInputEngine::~VoiceInputEngine() {
 
 void VoiceInputEngine::reloadConfig() {
     readAsIni(config_, "conf/voiceinput.conf");
-    readAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
-    readAsIni(deepseekConfig_, "conf/voiceinput-deepseek.conf");
-    readAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
-    readAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
-    readAsIni(sherpaOnnxConfig_, "conf/voiceinput-sherpa-onnx.conf");
-    readAsIni(sherpaOfflineConfig_, "conf/voiceinput-sherpa-offline.conf");
+    // 子配置路径 / INI 文件名只来自注册表，避免多点手写同步。
+    for (const auto& backend : kAsrBackends) {
+        if (auto* subConfig = SubConfigForSlot(backend.configSlot)) {
+            readAsIni(*subConfig, backend.iniFile);
+        }
+    }
     FCITX_INFO() << "[voice-input] reloadConfig: backend="
                  << *config_.activeBackend;
 }
@@ -161,23 +162,8 @@ const Configuration* VoiceInputEngine::getSubConfig(
     const std::string& path) const {
     // GUI 会周期性轮询状态路径，不能刷 INFO。
     FCITX_DEBUG() << "[voice-input] getSubConfig: path=" << path;
-    if (path == "asr/openai") {
-        return &openaiConfig_;
-    }
-    if (path == "asr/deepseek") {
-        return &deepseekConfig_;
-    }
-    if (path == "asr/volcengine") {
-        return &volcengineConfig_;
-    }
-    if (path == "asr/mistral") {
-        return &mistralConfig_;
-    }
-    if (path == "asr/sherpa_onnx") {
-        return &sherpaOnnxConfig_;
-    }
-    if (path == "asr/sherpa_offline") {
-        return &sherpaOfflineConfig_;
+    if (const auto* backend = FindAsrBackendByConfigPath(path)) {
+        return SubConfigForSlot(backend->configSlot);
     }
     // 只读运行状态镜像（不落盘；写入被 setSubConfig 忽略），供 GUI 轮询。
     if (path == "model/status/online") {
@@ -190,20 +176,49 @@ const Configuration* VoiceInputEngine::getSubConfig(
     return nullptr;
 }
 
-namespace {
-
-// 子配置路径对应的后端名；空串表示该路径不影响任何后端。
-std::string BackendForSubConfigPath(const std::string& path) {
-    if (path == "asr/openai") return "openai";
-    if (path == "asr/deepseek") return "deepseek";
-    if (path == "asr/volcengine") return "volcengine";
-    if (path == "asr/mistral") return "mistral";
-    if (path == "asr/sherpa_onnx") return "sherpa_onnx";
-    if (path == "asr/sherpa_offline") return "sherpa_offline";
-    return {};
+Configuration* VoiceInputEngine::SubConfigForSlot(AsrConfigSlot slot) {
+    return const_cast<Configuration*>(
+        static_cast<const VoiceInputEngine*>(this)->SubConfigForSlot(slot));
 }
 
-} // namespace
+const Configuration* VoiceInputEngine::SubConfigForSlot(
+    AsrConfigSlot slot) const {
+    switch (slot) {
+    case AsrConfigSlot::Openai:
+        return &openaiConfig_;
+    case AsrConfigSlot::Deepseek:
+        return &deepseekConfig_;
+    case AsrConfigSlot::Volcengine:
+        return &volcengineConfig_;
+    case AsrConfigSlot::Mistral:
+        return &mistralConfig_;
+    case AsrConfigSlot::SherpaOnnx:
+        return &sherpaOnnxConfig_;
+    case AsrConfigSlot::SherpaOffline:
+        return &sherpaOfflineConfig_;
+    }
+    return nullptr;
+}
+
+bool VoiceInputEngine::AutoCommitForBackend(const std::string& backend) const {
+    const auto* descriptor = FindAsrBackend(backend);
+    // 没有 AutoCommit 配置项（或未知后端）时保持自动上屏。
+    if (!descriptor || !descriptor->hasAutoCommit) return true;
+    switch (descriptor->configSlot) {
+    case AsrConfigSlot::Openai:
+        return openaiConfig_.autoCommit.value();
+    case AsrConfigSlot::Deepseek:
+        return deepseekConfig_.autoCommit.value();
+    case AsrConfigSlot::SherpaOnnx:
+        return sherpaOnnxConfig_.autoCommit.value();
+    case AsrConfigSlot::SherpaOffline:
+        return sherpaOfflineConfig_.autoCommit.value();
+    case AsrConfigSlot::Volcengine:
+    case AsrConfigSlot::Mistral:
+        return true;
+    }
+    return true;
+}
 
 void VoiceInputEngine::setSubConfig(const std::string& path,
                                     const RawConfig& rawConfig) {
@@ -228,49 +243,29 @@ void VoiceInputEngine::setSubConfig(const std::string& path,
         return;
     }
 
-    if (path == "asr/openai") {
-        openaiConfig_.load(rawConfig, true);
-        safeSaveAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-openai.conf");
-        FCITX_INFO() << "[voice-input] Saved openai sub-config";
-    } else if (path == "asr/deepseek") {
-        deepseekConfig_.load(rawConfig, true);
-        safeSaveAsIni(deepseekConfig_, "conf/voiceinput-deepseek.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-deepseek.conf");
-        FCITX_INFO() << "[voice-input] Saved deepseek sub-config";
-    } else if (path == "asr/volcengine") {
-        volcengineConfig_.load(rawConfig, true);
-        safeSaveAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-volcengine.conf");
-        FCITX_INFO() << "[voice-input] Saved volcengine sub-config";
-    } else if (path == "asr/mistral") {
-        mistralConfig_.load(rawConfig, true);
-        safeSaveAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-mistral.conf");
-        FCITX_INFO() << "[voice-input] Saved mistral sub-config";
-    } else if (path == "asr/sherpa_onnx") {
-        sherpaOnnxConfig_.load(rawConfig, true);
-        safeSaveAsIni(sherpaOnnxConfig_, "conf/voiceinput-sherpa-onnx.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-sherpa-onnx.conf");
-        FCITX_INFO() << "[voice-input] Saved sherpa_onnx sub-config";
-    } else if (path == "asr/sherpa_offline") {
-        sherpaOfflineConfig_.load(rawConfig, true);
-        safeSaveAsIni(sherpaOfflineConfig_, "conf/voiceinput-sherpa-offline.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-sherpa-offline.conf");
-        FCITX_INFO() << "[voice-input] Saved sherpa_offline sub-config";
-    } else {
+    const AsrBackendDescriptor* backend = FindAsrBackendByConfigPath(path);
+    if (!backend) {
         FCITX_WARN() << "[voice-input] setSubConfig: unknown path=" << path;
         return;
     }
+    Configuration* subConfig = SubConfigForSlot(backend->configSlot);
+    if (!subConfig) {
+        FCITX_WARN() << "[voice-input] setSubConfig: unknown path=" << path;
+        return;
+    }
+    subConfig->load(rawConfig, true);
+    safeSaveAsIni(*subConfig, backend->iniFile);
+    RestrictConfigFilePermissions(backend->iniFile);
+    FCITX_INFO() << "[voice-input] Saved " << backend->name << " sub-config";
 
     if (!initialized_) return;
     // LLM 后处理配置位于 asr/openai 子配置但跨所有 ASR 后端生效，
     // 保存 asr/openai 时始终热更新 LLM 客户端（不依赖当前活跃 ASR 后端）。
-    if (path == "asr/openai") {
+    if (backend->configSlot == AsrConfigSlot::Openai) {
         ReloadLlmClient();
     }
     // 非活跃后端的配置变化不重建引擎（避免为无关改动加载本地模型）。
-    if (BackendForSubConfigPath(path) == *config_.activeBackend) {
+    if (*config_.activeBackend == backend->name) {
         ReloadAsrBackend("sub-config");
     } else {
         FCITX_INFO() << "[voice-input] sub-config saved without reload: path="
@@ -447,11 +442,11 @@ void VoiceInputEngine::InitializeIfNeeded() {
 }
 
 void VoiceInputEngine::ReloadLlmClient() {
-    const bool llmEnabled = openaiConfig_.llmEnabled.value();
+    const bool llmActive = IsLlmPostProcessingEnabled(openaiConfig_);
     const std::string llmModel = openaiConfig_.llmModel.value();
     const bool llmStream = openaiConfig_.llmStream.value();
     pipeline_->SetLLMStream(llmStream);
-    if (llmEnabled && !llmModel.empty()) {
+    if (llmActive) {
         auto llmConfig = LLMClient::Config{};
         llmConfig.endpoint = *openaiConfig_.baseUrl;
         llmConfig.apiKey = *openaiConfig_.apiKey;

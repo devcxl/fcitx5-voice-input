@@ -11,6 +11,7 @@
 #include "asr/sherpa_offline_asr.h"
 #include "asr/sherpa_onnx_asr.h"
 #include "asr/volcengine_asr.h"
+#include "backend_registry.h"
 #include "engine.h"
 
 namespace fcitx {
@@ -37,7 +38,8 @@ bool EndpointUsesPlaintext(const std::string& endpoint) {
 } // namespace
 
 bool IsLocalAsrBackend(const std::string& backend) {
-    return backend == "sherpa_onnx" || backend == "sherpa_offline";
+    const auto* descriptor = FindAsrBackend(backend);
+    return descriptor && descriptor->local;
 }
 
 std::unique_ptr<AsrEngine> CreateAsrEngine(const AsrBackendSnapshot& snapshot) {
@@ -89,10 +91,16 @@ std::unique_ptr<AsrEngine> CreateAsrEngine(const AsrBackendSnapshot& snapshot) {
 AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
     AsrBackendSnapshot snapshot;
     snapshot.backend = *config_.activeBackend;
+    const AsrBackendDescriptor* descriptor = FindAsrBackend(snapshot.backend);
+    // 引擎类型与本地标志只来自注册表；未知后端名沿用旧行为（OpenAI 兼容）。
+    if (descriptor) {
+        snapshot.kind = descriptor->kind;
+        snapshot.local = descriptor->local;
+    }
     auto& cfg = snapshot.config;
 
-    if (snapshot.backend == "volcengine") {
-        snapshot.kind = AsrEngineKind::Volcengine;
+    switch (descriptor ? descriptor->configSlot : AsrConfigSlot::Openai) {
+    case AsrConfigSlot::Volcengine: {
         cfg.apiEndpoint = *volcengineConfig_.endpoint;
         if (EndpointUsesPlaintext(cfg.apiEndpoint)) {
             FCITX_WARN() << "[voice-input] Volcengine endpoint is not TLS, "
@@ -114,8 +122,9 @@ AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
         FCITX_INFO() << "[voice-input] Volcengine config: endpoint="
                      << cfg.apiEndpoint << " apiKey="
                      << (cfg.apiKey.empty() ? "(empty)" : "***");
-    } else if (snapshot.backend == "deepseek") {
-        snapshot.kind = AsrEngineKind::Deepseek;
+        break;
+    }
+    case AsrConfigSlot::Deepseek: {
         cfg.apiEndpoint = *deepseekConfig_.baseUrl;
         if (EndpointUsesPlaintext(cfg.apiEndpoint)) {
             FCITX_WARN() << "[voice-input] DeepSeek endpoint is not TLS, "
@@ -126,8 +135,9 @@ AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
         FCITX_INFO() << "[voice-input] DeepSeek config: endpoint="
                      << cfg.apiEndpoint << " apiKey="
                      << (cfg.apiKey.empty() ? "(empty)" : "***");
-    } else if (snapshot.backend == "mistral") {
-        snapshot.kind = AsrEngineKind::Mistral;
+        break;
+    }
+    case AsrConfigSlot::Mistral: {
         cfg.apiEndpoint = *mistralConfig_.baseUrl;
         if (EndpointUsesPlaintext(cfg.apiEndpoint)) {
             FCITX_WARN() << "[voice-input] Mistral endpoint is not TLS, "
@@ -141,25 +151,28 @@ AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
         FCITX_INFO() << "[voice-input] Mistral config: endpoint="
                      << cfg.apiEndpoint << " model=" << cfg.modelName
                      << " delay=" << cfg.targetStreamingDelayMs;
-    } else if (snapshot.backend == "sherpa_onnx") {
-        snapshot.kind = AsrEngineKind::SherpaOnnx;
-        snapshot.local = true;
+        break;
+    }
+    case AsrConfigSlot::SherpaOnnx: {
         cfg.numThreads = *sherpaOnnxConfig_.numThreads;
         cfg.hotwordsFile = *sherpaOnnxConfig_.hotwordsFile;
         cfg.hotwordsScore =
             static_cast<float>(*sherpaOnnxConfig_.hotwordsScore);
         FCITX_INFO() << "[voice-input] SherpaOnnx config: threads="
                      << cfg.numThreads << " hotwordsScore=" << cfg.hotwordsScore;
-    } else if (snapshot.backend == "sherpa_offline") {
-        snapshot.kind = AsrEngineKind::SherpaOffline;
-        snapshot.local = true;
+        break;
+    }
+    case AsrConfigSlot::SherpaOffline: {
         cfg.numThreads = *sherpaOfflineConfig_.numThreads;
         cfg.hotwordsFile = *sherpaOfflineConfig_.hotwordsFile;
         cfg.hotwordsScore =
             static_cast<float>(*sherpaOfflineConfig_.hotwordsScore);
         FCITX_INFO() << "[voice-input] SherpaOffline config: threads="
                      << cfg.numThreads << " hotwordsScore=" << cfg.hotwordsScore;
-    } else {
+        break;
+    }
+    case AsrConfigSlot::Openai:
+    default: {
         cfg.apiEndpoint = *openaiConfig_.baseUrl;
         if (EndpointUsesPlaintext(cfg.apiEndpoint)) {
             FCITX_WARN() << "[voice-input] OpenAI endpoint is not TLS, "
@@ -181,6 +194,8 @@ AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
                      << cfg.apiEndpoint << " model=" << cfg.modelName
                      << " apiMode=" << cfg.apiMode
                      << " enableItn=" << cfg.enableItn;
+        break;
+    }
     }
     return snapshot;
 }
@@ -305,15 +320,25 @@ void VoiceInputEngine::RotateAsrGeneration() {
     FCITX_INFO() << "[voice-input] ASR generation rotated: gen=" << generation;
 }
 
+ModelRuntimeStatusConfig* VoiceInputEngine::ModelStatusForBackend(
+    const std::string& backend) {
+    const auto* descriptor = FindAsrBackend(backend);
+    if (!descriptor) return nullptr;
+    switch (descriptor->statusSlot) {
+    case AsrModelStatusSlot::Online:
+        return &onlineModelStatus_;
+    case AsrModelStatusSlot::Offline:
+        return &offlineModelStatus_;
+    case AsrModelStatusSlot::None:
+        break;
+    }
+    return nullptr;
+}
+
 void VoiceInputEngine::UpdateModelStatus(const std::string& backend,
                                          const char* state,
                                          const std::string& detail) {
-    ModelRuntimeStatusConfig* status = nullptr;
-    if (backend == "sherpa_onnx") {
-        status = &onlineModelStatus_;
-    } else if (backend == "sherpa_offline") {
-        status = &offlineModelStatus_;
-    }
+    ModelRuntimeStatusConfig* status = ModelStatusForBackend(backend);
     if (!status) return;
     status->state.setValue(state);
     status->detail.setValue(detail);
@@ -321,12 +346,7 @@ void VoiceInputEngine::UpdateModelStatus(const std::string& backend,
 
 void VoiceInputEngine::UpdateModelIdentity(const std::string& backend,
                                            const AsrModelIdentity& identity) {
-    ModelRuntimeStatusConfig* status = nullptr;
-    if (backend == "sherpa_onnx") {
-        status = &onlineModelStatus_;
-    } else if (backend == "sherpa_offline") {
-        status = &offlineModelStatus_;
-    }
+    ModelRuntimeStatusConfig* status = ModelStatusForBackend(backend);
     if (!status) return;
     // 后端没有报告身份时保持为空，不编造版本。
     status->model.setValue(identity.valid ? identity.id : std::string());
@@ -336,13 +356,10 @@ void VoiceInputEngine::UpdateModelIdentity(const std::string& backend,
 void VoiceInputEngine::ResetInactiveLocalStatuses(
     const std::string& activeBackend) {
     // 未被选中的本地后端不应继续展示上一次的 ready/loading/failed。
-    if (activeBackend != "sherpa_onnx") {
-        UpdateModelStatus("sherpa_onnx", "idle", "");
-        UpdateModelIdentity("sherpa_onnx", AsrModelIdentity{});
-    }
-    if (activeBackend != "sherpa_offline") {
-        UpdateModelStatus("sherpa_offline", "idle", "");
-        UpdateModelIdentity("sherpa_offline", AsrModelIdentity{});
+    for (const auto& backend : kAsrBackends) {
+        if (!backend.local || activeBackend == backend.name) continue;
+        UpdateModelStatus(backend.name, "idle", "");
+        UpdateModelIdentity(backend.name, AsrModelIdentity{});
     }
 }
 

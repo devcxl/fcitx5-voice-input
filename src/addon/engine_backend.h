@@ -16,19 +16,9 @@
 #include <fcitx-utils/i18n.h>
 
 #include "asr/asr_engine.h"
+#include "backend_registry.h"
 
 namespace fcitx {
-
-/// 决定实例化哪个 AsrEngine；不来自用户输入，由后端名映射得到。
-enum class AsrEngineKind {
-    Openai,
-    Deepseek,
-    OpenaiRealtime,
-    Volcengine,
-    Mistral,
-    SherpaOnnx,
-    SherpaOffline,
-};
 
 /// 一个后端的完整值快照。
 ///
