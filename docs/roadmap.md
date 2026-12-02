@@ -8,6 +8,7 @@
 - [x] PulseAudio + PipeWire 音频捕获（dlopen 延迟加载）
 - [x] Silero ONNX VAD 分段
 - [x] OpenAI 兼容 API ASR 引擎（whisper / chat / realtime）
+- [x] DeepSeek ASR 引擎（整段 multipart WAV，自动识别语种）
 - [x] Volcengine Doubao 流式 ASR 引擎
 - [x] Mistral Realtime 流式 ASR 引擎（v0.5.0）
 - [x] 本地 ASR 引擎：sherpa-onnx 本地流式（`sherpa_onnx`）与 X-ASR 本地非流式（`sherpa_offline`），支持热词与受控模型安装/校验（固定清单版本，不扫描目录）

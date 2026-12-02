@@ -1,9 +1,7 @@
 #include "openai_asr.h"
 
-#include <algorithm>
-#include <array>
 #include <chrono>
-#include <cstring>
+#include <ctime>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -14,61 +12,13 @@
 
 #include "utils/base64.h"
 #include "utils/chat_asr_request.h"
+#include "utils/curl_callbacks.h"
+#include "utils/wav_encoder.h"
 
 using namespace std::chrono_literals;
 
 namespace fcitx {
 namespace {
-
-#pragma pack(push, 1)
-struct WavHeader {
-    char riff[4] = {'R', 'I', 'F', 'F'};
-    uint32_t fileSize = 0;
-    char wave[4] = {'W', 'A', 'V', 'E'};
-    char fmt[4] = {'f', 'm', 't', ' '};
-    uint32_t fmtSize = 16;
-    uint16_t audioFormat = 1;       // PCM
-    uint16_t numChannels = 1;       // mono
-    uint32_t sampleRate = 16000;
-    uint32_t byteRate = 32000;      // sampleRate * 1 * 2
-    uint16_t blockAlign = 2;        // 1 * 2
-    uint16_t bitsPerSample = 16;
-    char data[4] = {'d', 'a', 't', 'a'};
-    uint32_t dataSize = 0;
-};
-#pragma pack(pop)
-
-std::vector<uint8_t> FloatPcmToWav(const float* pcm, size_t frames) {
-    WavHeader header;
-    size_t dataBytes = frames * sizeof(int16_t);
-    header.fileSize = static_cast<uint32_t>(sizeof(WavHeader) - 8 + dataBytes);
-    header.dataSize = static_cast<uint32_t>(dataBytes);
-
-    std::vector<uint8_t> wav(sizeof(WavHeader) + dataBytes);
-    std::memcpy(wav.data(), &header, sizeof(WavHeader));
-
-    auto* samplePtr = reinterpret_cast<int16_t*>(wav.data() + sizeof(WavHeader));
-    for (size_t i = 0; i < frames; ++i) {
-        float s = pcm[i];
-        if (s < -1.0f) s = -1.0f;
-        if (s > 1.0f) s = 1.0f;
-        samplePtr[i] = static_cast<int16_t>(s * 32767.0f);
-    }
-    return wav;
-}
-
-size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
-    auto* response = static_cast<std::string*>(userp);
-    response->append(static_cast<char*>(contents), size * nmemb);
-    return size * nmemb;
-}
-
-// 进度回调：会话被取消时中断在途 HTTP 传输（返回非 0 中止请求）
-int CancelProgressCallback(void* clientp, curl_off_t, curl_off_t, curl_off_t,
-                           curl_off_t) {
-    auto* cancelled = static_cast<std::atomic<bool>*>(clientp);
-    return cancelled->load() ? 1 : 0;
-}
 
 // Base64 编码已提取到 utils/base64.h，此处复用公共实现。
 

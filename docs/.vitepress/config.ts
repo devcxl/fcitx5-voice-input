@@ -50,6 +50,7 @@ export default withMermaid(
               collapsed: false,
               items: [
                 { text: 'OpenAI 兼容（含 DashScope / MiMo / Groq / 硅基流动）', link: '/guide/providers/openai' },
+                { text: 'DeepSeek ASR', link: '/guide/providers/deepseek' },
                 { text: '火山引擎豆包', link: '/guide/providers/volcengine' },
                 { text: 'Mistral Realtime', link: '/guide/providers/mistral' },
                 { text: 'Sherpa-ONNX 本地流式', link: '/guide/providers/sherpa-onnx' },

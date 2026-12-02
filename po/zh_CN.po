@@ -9,6 +9,9 @@ msgstr "OpenAI 兼容"
 msgid "Volcengine Doubao"
 msgstr "火山引擎豆包"
 
+msgid "DeepSeek ASR"
+msgstr "DeepSeek 语音识别"
+
 msgid "API Key"
 msgstr "API 密钥"
 

@@ -312,6 +312,17 @@ target_link_libraries(realtime_commit_e2e_test PRIVATE
 add_test(NAME realtime_commit_e2e_test COMMAND realtime_commit_e2e_test)
 set_tests_properties(realtime_commit_e2e_test PROPERTIES TIMEOUT 90)
 
+add_executable(deepseek_protocol_test
+    deepseek_protocol_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/wav_encoder.cpp
+)
+
+target_include_directories(deepseek_protocol_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+)
+
+add_test(NAME deepseek_protocol_test COMMAND deepseek_protocol_test)
+
 add_executable(chat_asr_request_test
     chat_asr_request_test.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/chat_asr_request.cpp

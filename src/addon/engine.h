@@ -79,6 +79,7 @@ private:
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> eventWatchers_;
     VoiceInputConfig config_;
     OpenAIAsrConfig openaiConfig_;
+    DeepseekAsrConfig deepseekConfig_;
     VolcengineAsrConfig volcengineConfig_;
     MistralAsrConfig mistralConfig_;
     SherpaOnnxAsrConfig sherpaOnnxConfig_;

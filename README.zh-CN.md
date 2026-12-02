@@ -20,11 +20,11 @@
 
 </div>
 
-**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或完全本地的 sherpa-onnx 后端（流式 / X-ASR 非流式）进行识别。
+**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API、DeepSeek ASR、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或完全本地的 sherpa-onnx 后端（流式 / X-ASR 非流式）进行识别。
 
 ## 功能
 
-- 中文语音输入（OpenAI Whisper API / 兼容服务、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或本地 sherpa-onnx 流式 / X-ASR 非流式识别）
+- 中文语音输入（OpenAI Whisper API / 兼容服务、DeepSeek ASR、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或本地 sherpa-onnx 流式 / X-ASR 非流式识别）
 - Silero ONNX VAD 自动分段录音（无需手动按键控制开始结束）
 - 说话过程中实时显示识别中间结果（火山引擎 / Mistral Realtime / OpenAI Realtime / 本地 sherpa-onnx 流式后端支持）
 - 完全本地离线识别：选择 sherpa-onnx 后端时语音不出本机、断网可用，内置配置页受控模型管理与本地热词提权
@@ -132,6 +132,18 @@ makepkg -si
   Language=zh
   ```
   **注意：** Realtime 模式需要支持 WebSocket 的连接端点，且 `gpt-live-transcribe` / `gpt-realtime-whisper` 需付费 Tier 账号（Free 不支持）。音频以 24kHz 发送（插件会自动将采集的 16kHz 重采样到 24kHz）。
+
+#### DeepSeek ASR 后端（子配置）
+
+设置 `ActiveBackend=deepseek`，点击齿轮按钮打开 DeepSeek 配置页。
+
+| 配置项 | 说明 | 默认值 |
+|--------|------|--------|
+| `BaseUrl` | 接口基础地址 | `https://api.deepseek.com/v1` |
+| `ApiKey` | DeepSeek API 密钥 | (空，必填) |
+| `AutoCommit` | 无 LLM 时自动上屏 | `true` |
+
+该后端使用 DeepSeek 的非流式 ASR API（`POST /v1/tools/asr`）：每段语音上传一次 WAV，服务端一次性返回整段转写文本。接口没有语言或模型参数，语种自动识别。支持 16-bit PCM WAV，最大 8 MiB / 120 秒；插件的 `MaxSpeechMs` 默认 30 秒、上限 60 秒，均在限制内。LLM 后处理配置位于 OpenAI 子配置（全局生效），对 DeepSeek 后端同样适用。
 
 #### 火山引擎豆包后端（子配置）
 
@@ -246,8 +258,8 @@ sudo cmake --install build --prefix /usr
 
 ## 注意事项
 
-- **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf`、`voiceinput-volcengine.conf` 和 `voiceinput-mistral.conf` 中，请注意文件权限
-- **网络要求**：OpenAI / 火山引擎 / Mistral 后端需要网络连接。内置的本地后端 `sherpa_onnx`（本地流式）与 `sherpa_offline`（X-ASR 本地非流式）完全在本机识别，断网可用，见 [sherpa-onnx.md](docs/guide/providers/sherpa-onnx.md) 与 [sherpa-offline.md](docs/guide/providers/sherpa-offline.md)
+- **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf`、`voiceinput-deepseek.conf`、`voiceinput-volcengine.conf` 和 `voiceinput-mistral.conf` 中，请注意文件权限
+- **网络要求**：OpenAI / DeepSeek / 火山引擎 / Mistral 后端需要网络连接。内置的本地后端 `sherpa_onnx`（本地流式）与 `sherpa_offline`（X-ASR 本地非流式）完全在本机识别，断网可用，见 [sherpa-onnx.md](docs/guide/providers/sherpa-onnx.md) 与 [sherpa-offline.md](docs/guide/providers/sherpa-offline.md)
 - **音频设备**：录音路由由系统音频服务（PulseAudio / WirePlumber）决定。插件不枚举、不筛选设备，也不保存设备 ID：建流时不指定 source，尊重系统默认输入或音频管理器为本应用保存的设备偏好。暂不支持手动指定设备；请确认默认输入不是回放 Monitor 源
 - **VAD 模型**：Silero VAD 模型通过 git submodule 分发（`third_party/silero-vad/`），编译时自动复制到安装目录。构建前务必执行 `git submodule update --init --recursive`
 - **PipeWire 用户**：PulseAudio 后端也能在 pipewire-pulse 下正常工作，仅在 PulseAudio 完全不可用时 fallback 到 PipeWire 直连

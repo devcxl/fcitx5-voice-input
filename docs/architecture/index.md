@@ -243,7 +243,7 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
 | 在途 ASR/LLM 请求 | 取消只作用于尚未完成的本地请求；已上传服务端的请求无法撤回，200ms 不是可靠隐私上界 |
 | PulseAudio 设备挂起/服务无响应（#95） | 使用 `libpulse` 异步 `pa_threaded_mainloop` + `pa_stream`：建连受 2s 超时约束，超时清理并返回 `false` 回退 PipeWire；运行中 `Stop()` 在 mainloop 锁内注销回调、断流/断连后 `pa_threaded_mainloop_stop()` 立即打断 `poll()` 有界退出（< 200ms），不阻塞主线程且不跨线程 free（PR #17）；服务端断开时 `IsRunning()` 立即变 `false`，下次激活自动重建 |
 | ASR HTTP 请求失败 | 错误回调 + 一次空 final；该段按 `isError` 终态交付：清空候选栏并提示「语音识别失败」，继续监听下一段 |
-| ASR API Key 未配置 | 四个云端引擎 `Init` 均无条件返回 true，不会出现 `ASR init failed` / 保留旧引擎。`mistral`、`volcengine` 与 `openai` 的 `apiMode=realtime` 在**会话构造期**发现缺凭据：置 `finished` + 错误日志 + 一次空 final（此时工厂尚未安装结果回调，空 final 通常丢失）；分发线程见 `already finished` 即 `SkipUtterance()` 跳过该段，故通常只有 `ASR error: ...` 日志、无「语音识别失败」提示（CRASH-ASR-002 已知缺陷）。`openai` 的 whisper/chat 不检查 Key，照常发请求（不带 `Authorization`），由服务端拒绝后按 HTTP 失败处理，该段提示「语音识别失败」 |
+| ASR API Key 未配置 | 五个云端引擎 `Init` 均无条件返回 true，不会出现 `ASR init failed` / 保留旧引擎。`mistral`、`volcengine` 与 `openai` 的 `apiMode=realtime` 在**会话构造期**发现缺凭据：置 `finished` + 错误日志 + 一次空 final（此时工厂尚未安装结果回调，空 final 通常丢失）；分发线程见 `already finished` 即 `SkipUtterance()` 跳过该段，故通常只有 `ASR error: ...` 日志、无「语音识别失败」提示（CRASH-ASR-002 已知缺陷）。`openai` 的 whisper/chat 与 `deepseek` 不检查 Key，照常发请求（不带 `Authorization`），由服务端拒绝后按 HTTP 失败处理，该段提示「语音识别失败」 |
 | 本地模型缺失、类型不符或文件校验失败 | 加载失败并显示状态；同一后端重载可保留旧引擎，云端切本地失败不回退云端 |
 | 本地热词文件不可读或为空 | 三种编码统一前置校验，告警并忽略热词，后端按 `greedy_search` 继续工作（不把不可读路径交给 sherpa） |
 | 未编译 sherpa-onnx | 两个本地后端进入 stub：仍出现在后端枚举中，选中后 `Init` 返回 false（无法识别），addon 正常加载 |
@@ -335,7 +335,7 @@ fcitx5-voice-input/
 │   │   ├── types.h                 # AudioFrame / SpeechEvent / AsrResult 类型定义
 │   │   ├── voiceinput.conf.in      # Fcitx5 addon 配置模板（@PROJECT_VERSION@ 替换）
 │   │   ├── config/
-│   │   │   └── voiceinput-config.h         # FCITX_CONFIGURATION 宏定义（全局 + 5 个后端子配置）
+│   │   │   └── voiceinput-config.h         # FCITX_CONFIGURATION 宏定义（全局 + 6 个后端子配置）
 │   │   ├── capture/
 │   │   │   ├── audio_capture.h             # 捕获后端抽象接口
 │   │   │   ├── pulse_audio_capture.cpp/.h  # PulseAudio 优先（dlopen）
@@ -352,12 +352,15 @@ fcitx5-voice-input/
 │   │   │   ├── asr_session.h                    # 会话抽象（FeedAudio/End/Cancel）
 │   │   │   ├── session_reaper.cpp/.h            # 会话回收线程
 │   │   │   ├── openai_asr.cpp/.h                # OpenAI 兼容引擎（whisper/chat/realtime）
+│   │   │   ├── deepseek_asr.cpp/.h              # DeepSeek 同步 ASR 引擎（整段 WAV 上传）
 │   │   │   ├── realtime_asr.cpp/.h              # OpenAI Realtime WS 会话
 │   │   │   ├── volcengine_asr.cpp/.h            # 火山引擎豆包引擎
 │   │   │   ├── mistral_asr.cpp/.h               # Mistral Realtime 引擎
 │   │   │   ├── sherpa_onnx_asr.cpp/.h           # Sherpa-ONNX 本地流式引擎（OnlineRecognizer）
 │   │   │   ├── sherpa_offline_asr.cpp/.h        # Sherpa-ONNX X-ASR 本地离线引擎（OfflineRecognizer）
 │   │   │   ├── utils/base64.cpp/.h              # Base64 编解码
+│   │   │   ├── utils/wav_encoder.cpp/.h         # 浮点 PCM → 16-bit WAV（OpenAI/DeepSeek 共用）
+│   │   │   ├── utils/curl_callbacks.h           # libcurl 写入/取消回调（同步上传共用）
 │   │   │   ├── utils/sherpa_paths.cpp/.h        # 热词路径与编码（cjkchar/bpe）处理
 │   │   │   ├── utils/sherpa_model_resolver.cpp/.h # 受控模型解析（清单 id/version → 路径）
 │   │   │   ├── utils/sherpa_model_verify.cpp/.h   # 逐文件 SHA-256/尺寸校验
@@ -412,7 +415,7 @@ A: 主线程只负责事件分发和上屏。音频捕获（实时音频）在�
 A: 默认仍是 OpenAI 兼容 API（中文准确率与免维护是主要原因）。仓库已接入两个本地后端：`sherpa_onnx`（流式，边说边出增量）与 `sherpa_offline`（X-ASR 非流式，整句解码）。模型不随包分发，在对应后端设置的「管理本地模型」中下载或导入官方压缩包。本地 ASR 不上传语音；另行启用的云端 LLM 后处理仍可能发送识别文本。
 
 ### Q: 没有高级 JSON 配置层了？
-A: 是的。`FCITX_CONFIGURATION` 宏已能满足当前所有配置需求（ASR 后端 + OpenAI/Mistral/Volcengine/Sherpa 本地子配置 + VAD 参数 + LLM 后处理）。将来场景系统需要复杂结构时可能重新引入 JSON 配置。
+A: 是的。`FCITX_CONFIGURATION` 宏已能满足当前所有配置需求（ASR 后端 + OpenAI/DeepSeek/Mistral/Volcengine/Sherpa 本地子配置 + VAD 参数 + LLM 后处理）。将来场景系统需要复杂结构时可能重新引入 JSON 配置。
 
 ### Q: 会话结果会乱序吗？
 A: 不会。v4 的 `ResultCoordinator + OrderedResultBuffer` 以 utteranceId 为序键重排并发会话的最终结果，并按 generation 过滤过期激活；连续语音段的最终结果永远按说话顺序上屏。若某段会话永久无终态，闸门会在其停滞超过 40s 后以超时错误放行该段并推进，后续段仍按序上屏（不会出现「后面全部消失」）。

@@ -4,6 +4,7 @@
 
 #include <fcitx-utils/log.h>
 
+#include "asr/deepseek_asr.h"
 #include "asr/mistral_asr.h"
 #include "asr/openai_asr.h"
 #include "asr/realtime_asr.h"
@@ -42,6 +43,9 @@ bool IsLocalAsrBackend(const std::string& backend) {
 std::unique_ptr<AsrEngine> CreateAsrEngine(const AsrBackendSnapshot& snapshot) {
     std::unique_ptr<AsrEngine> engine;
     switch (snapshot.kind) {
+    case AsrEngineKind::Deepseek:
+        engine = std::make_unique<DeepseekAsrEngine>();
+        break;
     case AsrEngineKind::Volcengine:
         engine = std::make_unique<VolcengineAsrEngine>();
         break;
@@ -108,6 +112,18 @@ AsrBackendSnapshot VoiceInputEngine::SnapshotActiveAsrBackend() const {
         cfg.enableNonstream = *volcengineConfig_.enableNonstream;
         cfg.endWindowMs = *volcengineConfig_.endWindowMs;
         FCITX_INFO() << "[voice-input] Volcengine config: endpoint="
+                     << cfg.apiEndpoint << " apiKey="
+                     << (cfg.apiKey.empty() ? "(empty)" : "***");
+    } else if (snapshot.backend == "deepseek") {
+        snapshot.kind = AsrEngineKind::Deepseek;
+        cfg.apiEndpoint = *deepseekConfig_.baseUrl;
+        if (EndpointUsesPlaintext(cfg.apiEndpoint)) {
+            FCITX_WARN() << "[voice-input] DeepSeek endpoint is not TLS, "
+                         << "API credentials will be sent in plaintext: "
+                         << cfg.apiEndpoint;
+        }
+        cfg.apiKey = *deepseekConfig_.apiKey;
+        FCITX_INFO() << "[voice-input] DeepSeek config: endpoint="
                      << cfg.apiEndpoint << " apiKey="
                      << (cfg.apiKey.empty() ? "(empty)" : "***");
     } else if (snapshot.backend == "mistral") {

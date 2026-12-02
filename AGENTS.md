@@ -5,7 +5,7 @@
 Fcitx5 addon（共享库，多线程：主线程/Capture/VAD Worker/ASR Worker，无后台常驻 daemon），配套一次性受控模型安装进程（`voice-input-model-installer`）与面向 `fcitx5-configtool` 的可选 Qt5/Qt6 模型管理配置页插件（`libvoice-input-model-gui.so`，不进入 fcitx5 守护进程）。
 
 **LICENSE**: LGPL v3。  
-**默认 ASR 后端**: OpenAI 兼容 API（whisper-1），已接入 5 个后端（`openai` / `volcengine` / `mistral` / `sherpa_onnx` / `sherpa_offline`）。
+**默认 ASR 后端**: OpenAI 兼容 API（whisper-1），已接入 6 个后端（`openai` / `deepseek` / `volcengine` / `mistral` / `sherpa_onnx` / `sherpa_offline`）。
 
 ## 构建命令
 
@@ -44,7 +44,7 @@ src/
 │   ├── types.h                    # AudioFrame/SpeechEvent/AsrResult 类型定义
 │   ├── voiceinput.conf.in         # addon 配置模板（@PROJECT_VERSION@ 替换）
 │   ├── config/
-│   │   └── voiceinput-config.h    # FCITX_CONFIGURATION 宏配置（6 块：全局 + 5 个后端子配置）
+│   │   └── voiceinput-config.h    # FCITX_CONFIGURATION 宏配置（7 块：全局 + 6 个后端子配置）
 │   ├── capture/
 │   │   ├── audio_capture.h        # 音频捕获抽象接口
 │   │   ├── audio_frame_assembler.h  # 任意长度 float PCM → 固定 512 samples 帧
@@ -63,17 +63,21 @@ src/
 │   │   ├── asr_session.h               # 会话抽象（FeedAudio/End/Cancel/StartWorker/JoinWithTimeout）
 │   │   ├── session_reaper.cpp/.h       # 会话回收线程（JoinWithTimeout 防僵尸线程）
 │   │   ├── openai_asr.cpp/.h           # OpenAI 兼容引擎（whisper/chat/realtime，默认后端）
+│   │   ├── deepseek_asr.cpp/.h         # DeepSeek 同步 ASR 引擎（整段 WAV 上传）
 │   │   ├── realtime_asr.cpp/.h         # OpenAI Realtime WS 会话（16k→24k 上采样、周期 commit）
 │   │   ├── volcengine_asr.cpp/.h       # 火山引擎豆包引擎（WS 流式）
 │   │   ├── mistral_asr.cpp/.h          # Mistral Realtime 引擎（WS 流式）
 │   │   ├── sherpa_onnx_asr.cpp/.h      # Sherpa-ONNX 本地流式引擎（OnlineRecognizer）
 │   │   ├── sherpa_offline_asr.cpp/.h   # Sherpa-ONNX X-ASR 本地非流式引擎（OfflineRecognizer）
 │   │   ├── protocol/                   # 纯协议编解码（无状态/无 I/O）
+│   │   │   ├── deepseek_protocol.h     # DeepSeek ASR multipart 请求体构造
 │   │   │   ├── realtime_protocol.h     # OpenAI Realtime 事件构建/解析
 │   │   │   ├── mistral_protocol.h      # Mistral Realtime 事件构建/解析与类型校验
 │   │   │   └── volcengine_protocol.h   # 火山引擎 SAUC 帧编解码
 │   │   └── utils/                      # ASR 内部工具
 │   │       ├── base64.cpp/.h           # Base64 编解码
+│   │       ├── wav_encoder.cpp/.h      # 浮点 PCM → 16-bit WAV（OpenAI/DeepSeek 共用）
+│   │       ├── curl_callbacks.h        # libcurl 写入/取消回调（同步上传共用）
 │   │       ├── chat_asr_request.cpp/.h # OpenAI 兼容 chat 转录请求体构造
 │   │       ├── curl_resources.h        # CURL 句柄/头部 RAII
 │   │       ├── realtime_commit_tracker.h  # Realtime commit 在途 item 追踪与终态判定

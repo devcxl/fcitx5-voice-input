@@ -20,11 +20,11 @@
 
 </div>
 
-**fcitx5-voice-input** is a Fcitx5 addon for voice input. Captures audio via PulseAudio (or PipeWire fallback), detects speech segments with Silero ONNX VAD, and transcribes via OpenAI-compatible API, Volcengine Doubao streaming ASR, Mistral Realtime streaming transcription, or fully local sherpa-onnx backends (streaming / X-ASR non-streaming).
+**fcitx5-voice-input** is a Fcitx5 addon for voice input. Captures audio via PulseAudio (or PipeWire fallback), detects speech segments with Silero ONNX VAD, and transcribes via OpenAI-compatible API, DeepSeek ASR, Volcengine Doubao streaming ASR, Mistral Realtime streaming transcription, or fully local sherpa-onnx backends (streaming / X-ASR non-streaming).
 
 ## Features
 
-- Voice input (OpenAI Whisper API / compatible services, Volcengine Doubao streaming ASR, Mistral Realtime streaming, or local sherpa-onnx streaming / X-ASR non-streaming recognition)
+- Voice input (OpenAI Whisper API / compatible services, DeepSeek ASR, Volcengine Doubao streaming ASR, Mistral Realtime streaming, or local sherpa-onnx streaming / X-ASR non-streaming recognition)
 - Silero ONNX VAD for automatic speech segmentation (no push-to-talk required)
 - Real-time partial transcript update during speech (Volcengine / Mistral Realtime / OpenAI Realtime / local sherpa-onnx streaming backends)
 - Fully local operation with the sherpa-onnx backends — audio never leaves the machine, works offline, with built-in controlled model management in `fcitx5-configtool`
@@ -131,6 +131,18 @@ Set `ActiveBackend=openai`, click the gear button, and fill in your API Key. Com
   Language=zh
   ```
   **Note:** Realtime mode requires a WebSocket-capable endpoint, and `gpt-live-transcribe` / `gpt-realtime-whisper` need a paid-tier account (Free is not supported). Audio is sent at 24kHz (the addon automatically upsamples the captured 16kHz).
+
+#### DeepSeek ASR Backend (sub-config)
+
+Set `ActiveBackend=deepseek`, click the gear button to open the DeepSeek config page.
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `BaseUrl` | API base URL | `https://api.deepseek.com/v1` |
+| `ApiKey` | DeepSeek API Key | **(required)** |
+| `AutoCommit` | Auto-commit when no LLM | `true` |
+
+This backend uses DeepSeek's non-streaming ASR API (`POST /v1/tools/asr`): one WAV segment is uploaded per utterance and the transcript comes back in a single response. The API has no language or model parameter — the language is detected automatically. It accepts 16-bit PCM WAV up to 8 MiB / 120 seconds; the addon's `MaxSpeechMs` default (30 s) and maximum (60 s) stay well within both limits. LLM post-processing is configured globally in the OpenAI sub-config (see above) and also applies to this backend.
 
 #### Volcengine Doubao Backend (sub-config)
 
@@ -245,8 +257,8 @@ Audio capture backends are selected automatically by dependency probing — ther
 
 ## Notes
 
-- **API Key Security**: API keys are stored in plain text in `~/.config/fcitx5/conf/voiceinput-openai.conf`, `voiceinput-volcengine.conf` and `voiceinput-mistral.conf`. Ensure proper file permissions
-- **Network Required**: OpenAI / Volcengine / Mistral backends require internet. The built-in local backends — `sherpa_onnx` (streaming) and `sherpa_offline` (X-ASR non-streaming) — run entirely on-device without network access, see [sherpa-onnx.md](docs/guide/providers/sherpa-onnx.md) and [sherpa-offline.md](docs/guide/providers/sherpa-offline.md)
+- **API Key Security**: API keys are stored in plain text in `~/.config/fcitx5/conf/voiceinput-openai.conf`, `voiceinput-deepseek.conf`, `voiceinput-volcengine.conf` and `voiceinput-mistral.conf`. Ensure proper file permissions
+- **Network Required**: OpenAI / DeepSeek / Volcengine / Mistral backends require internet. The built-in local backends — `sherpa_onnx` (streaming) and `sherpa_offline` (X-ASR non-streaming) — run entirely on-device without network access, see [sherpa-onnx.md](docs/guide/providers/sherpa-onnx.md) and [sherpa-offline.md](docs/guide/providers/sherpa-offline.md)
 - **Audio Device**: Recording routes are managed by the system audio service (PulseAudio / WirePlumber). The addon does not enumerate, filter or store device IDs: it opens a stream without an explicit source and respects the system default or the per-application preference saved by your audio manager. Manual device selection is not supported yet; make sure the default input is not a playback Monitor source
 - **VAD Model**: The Silero VAD model is distributed via git submodule (`third_party/silero-vad/`) and copied to the install directory at build time. Run `git submodule update --init --recursive` before building
 - **PipeWire Users**: The PulseAudio backend works fine under pipewire-pulse. Native PipeWire is only used as fallback when PulseAudio is completely unavailable

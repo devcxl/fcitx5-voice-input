@@ -125,6 +125,7 @@ VoiceInputEngine::~VoiceInputEngine() {
 void VoiceInputEngine::reloadConfig() {
     readAsIni(config_, "conf/voiceinput.conf");
     readAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
+    readAsIni(deepseekConfig_, "conf/voiceinput-deepseek.conf");
     readAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
     readAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
     readAsIni(sherpaOnnxConfig_, "conf/voiceinput-sherpa-onnx.conf");
@@ -163,6 +164,9 @@ const Configuration* VoiceInputEngine::getSubConfig(
     if (path == "asr/openai") {
         return &openaiConfig_;
     }
+    if (path == "asr/deepseek") {
+        return &deepseekConfig_;
+    }
     if (path == "asr/volcengine") {
         return &volcengineConfig_;
     }
@@ -191,6 +195,7 @@ namespace {
 // 子配置路径对应的后端名；空串表示该路径不影响任何后端。
 std::string BackendForSubConfigPath(const std::string& path) {
     if (path == "asr/openai") return "openai";
+    if (path == "asr/deepseek") return "deepseek";
     if (path == "asr/volcengine") return "volcengine";
     if (path == "asr/mistral") return "mistral";
     if (path == "asr/sherpa_onnx") return "sherpa_onnx";
@@ -228,6 +233,11 @@ void VoiceInputEngine::setSubConfig(const std::string& path,
         safeSaveAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
         RestrictConfigFilePermissions("conf/voiceinput-openai.conf");
         FCITX_INFO() << "[voice-input] Saved openai sub-config";
+    } else if (path == "asr/deepseek") {
+        deepseekConfig_.load(rawConfig, true);
+        safeSaveAsIni(deepseekConfig_, "conf/voiceinput-deepseek.conf");
+        RestrictConfigFilePermissions("conf/voiceinput-deepseek.conf");
+        FCITX_INFO() << "[voice-input] Saved deepseek sub-config";
     } else if (path == "asr/volcengine") {
         volcengineConfig_.load(rawConfig, true);
         safeSaveAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
