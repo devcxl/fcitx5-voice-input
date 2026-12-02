@@ -24,6 +24,7 @@ namespace fcitx {
 /// 决定实例化哪个 AsrEngine；不来自用户输入，由后端名映射得到。
 enum class AsrEngineKind {
     Openai,
+    Deepseek,
     OpenaiRealtime,
     Volcengine,
     Mistral,

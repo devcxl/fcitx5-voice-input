@@ -237,6 +237,7 @@ set(ADDON_SOURCES
     src/addon/pipeline/pipeline.cpp
     src/addon/pipeline/result_coordinator.cpp
     src/addon/asr/openai_asr.cpp
+    src/addon/asr/deepseek_asr.cpp
     src/addon/asr/realtime_asr.cpp
     src/addon/asr/mistral_asr.cpp
     src/addon/asr/volcengine_asr.cpp
@@ -245,6 +246,7 @@ set(ADDON_SOURCES
     src/addon/asr/asr_engine.cpp
     src/addon/asr/session_reaper.cpp
     src/addon/asr/utils/base64.cpp
+    src/addon/asr/utils/wav_encoder.cpp
     src/addon/asr/utils/sherpa_paths.cpp
     src/addon/asr/utils/sherpa_model_verify.cpp
     src/addon/asr/utils/sherpa_model_resolver.cpp
@@ -276,6 +278,8 @@ set(ADDON_HEADERS
     src/addon/pipeline/ordered_result_buffer.h
     src/addon/pipeline/result_coordinator.h
     src/addon/asr/openai_asr.h
+    src/addon/asr/deepseek_asr.h
+    src/addon/asr/protocol/deepseek_protocol.h
     src/addon/asr/realtime_asr.h
     src/addon/asr/mistral_asr.h
     src/addon/asr/volcengine_asr.h
@@ -286,6 +290,8 @@ set(ADDON_HEADERS
     src/addon/utils/audio_buffer.h
     src/addon/utils/thread_safe_queue.h
     src/addon/asr/utils/base64.h
+    src/addon/asr/utils/curl_callbacks.h
+    src/addon/asr/utils/wav_encoder.h
     src/addon/asr/utils/sherpa_paths.h
     src/addon/asr/utils/chat_asr_request.h
 )

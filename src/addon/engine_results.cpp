@@ -97,6 +97,8 @@ void VoiceInputEngine::PollResults() {
                 const auto& backend = *config_.activeBackend;
                 if (backend == "openai") {
                     autoCommit = openaiConfig_.autoCommit.value();
+                } else if (backend == "deepseek") {
+                    autoCommit = deepseekConfig_.autoCommit.value();
                 } else if (backend == "sherpa_onnx") {
                     autoCommit = sherpaOnnxConfig_.autoCommit.value();
                 } else if (backend == "sherpa_offline") {

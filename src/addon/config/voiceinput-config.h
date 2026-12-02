@@ -46,6 +46,11 @@ struct AsrBackendAnnotation : public EnumAnnotation {
         config.setValueByPath("EnumI18n/4", _("Sherpa-ONNX X-ASR (Local Non-streaming)"));
         config.setValueByPath("SubConfigPath/4",
             "fcitx://config/addon/voiceinput/asr/sherpa_offline");
+
+        config.setValueByPath("Enum/5", "deepseek");
+        config.setValueByPath("EnumI18n/5", _("DeepSeek ASR"));
+        config.setValueByPath("SubConfigPath/5",
+            "fcitx://config/addon/voiceinput/asr/deepseek");
     }
 };
 
@@ -125,6 +130,18 @@ FCITX_CONFIGURATION(OpenAIAsrConfig,
     Option<int, IntConstrain> commitIntervalMs{
         this, "CommitIntervalMs", _("实时提交间隔 (毫秒)"), 5000,
         IntConstrain(1000, 30000)};
+);
+
+FCITX_CONFIGURATION(DeepseekAsrConfig,
+    Option<std::string> baseUrl{
+        this, "BaseUrl", _("接口地址"),
+        "https://api.deepseek.com/v1"};
+
+    Option<std::string> apiKey{
+        this, "ApiKey", _("API 密钥"), ""};
+
+    Option<bool> autoCommit{
+        this, "AutoCommit", _("无 LLM 时自动上屏"), true};
 );
 
 FCITX_CONFIGURATION(MistralAsrConfig,

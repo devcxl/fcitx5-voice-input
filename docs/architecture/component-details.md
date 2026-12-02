@@ -7,7 +7,7 @@
 ```cpp
 class VoiceInputEngine : public fcitx::InputMethodEngineV2 {
     // Fcitx5 生命周期
-    void reloadConfig() override;     // 重载配置（全局 + 5 个后端子配置）
+    void reloadConfig() override;     // 重载配置（全局 + 6 个后端子配置）
     void setConfig() override;        // 配置变更时保存并热更新 pipeline
     void activate() override;         // 切换到语音输入 → pipeline.Start()（无引擎时等待本地模型后台准备）
     void deactivate() override;       // 切出 → 按事件类型 Pause() 或 Stop()
@@ -39,6 +39,7 @@ private:
     vector<unique_ptr<HandlerTableEntry<EventHandler>>> eventWatchers_;
     VoiceInputConfig config_;
     OpenAIAsrConfig openaiConfig_;
+    DeepseekAsrConfig deepseekConfig_;
     VolcengineAsrConfig volcengineConfig_;
     MistralAsrConfig mistralConfig_;
     SherpaOnnxAsrConfig sherpaOnnxConfig_;
@@ -71,7 +72,7 @@ private:
 
 ## 2. 配置 (`src/addon/config/`)
 
-单层配置，全部通过 fcitx5 `FCITX_CONFIGURATION` 宏定义，由 fcitx5-configtool 可视化编辑。配置共 6 个可编辑配置块：1 个全局块 + 5 个后端子配置块（`fcitx://config/addon/voiceinput/asr/...` 子路径：`openai` / `volcengine` / `mistral` / `sherpa_onnx` / `sherpa_offline`）；另有两个只读运行状态子配置（`model/status/online|offline`）。
+单层配置，全部通过 fcitx5 `FCITX_CONFIGURATION` 宏定义，由 fcitx5-configtool 可视化编辑。配置共 7 个可编辑配置块：1 个全局块 + 6 个后端子配置块（`fcitx://config/addon/voiceinput/asr/...` 子路径：`openai` / `deepseek` / `volcengine` / `mistral` / `sherpa_onnx` / `sherpa_offline`）；另有两个只读运行状态子配置（`model/status/online|offline`）。
 
 ```
 src/addon/config/
@@ -82,7 +83,7 @@ src/addon/config/
 
 | 键 | 类型 | 默认值 | 说明 |
 |----|------|--------|------|
-| `ActiveBackend` | Enum | `openai` | ASR 后端（`Enum/0=openai`、`1=volcengine`、`2=mistral`、`3=sherpa_onnx`、`4=sherpa_offline`；枚举与子配置路径在 `AsrBackendAnnotation` 中无条件注册，不受 `ENABLE_SHERPA_ONNX` 影响） |
+| `ActiveBackend` | Enum | `openai` | ASR 后端（`Enum/0=openai`、`1=volcengine`、`2=mistral`、`3=sherpa_onnx`、`4=sherpa_offline`、`5=deepseek`；枚举与子配置路径在 `AsrBackendAnnotation` 中无条件注册，不受 `ENABLE_SHERPA_ONNX` 影响） |
 | `VADThreshold` | Int 0-100 | `20` | VAD 阈值百分比 |
 | `SilenceThresholdMs` | Int | `800` | 静音超时毫秒数 |
 | `StartFrames` | Int 1-10 | `2` | 连续几帧说话触发 onset |
@@ -105,6 +106,14 @@ src/addon/config/
 | `LLMModel` | String | `""` | 后处理 LLM 模型 |
 | `LLMSystemPrompt` | String | `""` | 后处理系统提示词 |
 | `LLMStream` | Bool | `true` | LLM 流式输出 |
+| `AutoCommit` | Bool | `true` | 无 LLM 时自动上屏 |
+
+**DeepseekAsrConfig（`ActiveBackend=deepseek`）：**
+
+| 键 | 类型 | 默认值 | 说明 |
+|----|------|--------|------|
+| `BaseUrl` | String | `https://api.deepseek.com/v1` | DeepSeek API Endpoint（请求 `{BaseUrl}/tools/asr`） |
+| `ApiKey` | String | `""` | API Key |
 | `AutoCommit` | Bool | `true` | 无 LLM 时自动上屏 |
 
 **MistralAsrConfig（`ActiveBackend=mistral`）：**
@@ -316,6 +325,7 @@ class AsrEngine {
 | 引擎 | 后端 | 协议 | 特点 |
 |------|------|------|------|
 | `OpenaiAsrEngine` | openai | OpenAI 兼容 API | `apiMode=whisper` 批量 multipart WAV；`chat` Chat Completions（DashScope qwen3-asr-flash、小米 MiMo mimo-v2.5-asr 等，请求体由 `asr/utils/chat_asr_request.h` 构造）；`realtime` GPT Realtime WS 流式（16k→24k 线性上采样、周期 commit 兜底） |
+| `DeepseekAsrEngine` | deepseek | DeepSeek ASR API | `End()` 后整段 multipart WAV 上传 `{BaseUrl}/tools/asr`；请求体仅含 `file` 字段（无 model/language），响应解析 `text`（整段非流式） |
 | `VolcengineAsrEngine` | volcengine | 火山豆包 WS | 200ms chunk 实时发送，服务端 partial/final 回调；ITN/标点/DDC/二次识别选项 |
 | `MistralAsrEngine` | mistral | Mistral Realtime WS | 16kHz PCM 直推（无需重采样）；`transcription.text.delta` 增量 preedit；周期 flush + 断线重连（保持同一 sessionId）；`TargetStreamingDelayMs` 权衡延迟/准确性 |
 | `SherpaOnnxAsrEngine` | sherpa_onnx | 本地 OnlineRecognizer | 只加载清单固定的流式模型（`online-zipformer`）；`Init` 前逐文件 SHA-256 校验；每 200ms 解码，文本变化即 partial；热词固定 `cjkchar` |
@@ -337,6 +347,7 @@ class AsrEngine {
 | 后端 | 建连时机 | FeedAudio | End |
 |------|---------|-----------|-----|
 | OpenAI whisper/chat | End 后才启动 HTTP worker | 追加到会话 buffer | 启动 worker 发送整段 |
+| DeepSeek ASR | End 后才启动 HTTP worker | 追加到会话 buffer | 启动 worker 上传 multipart WAV |
 | OpenAI realtime | StartWorker 即建 WS | 重采样 24k → base64 推送 | 发 `input_audio_buffer.commit` → 收 final |
 | Volcengine | StartWorker 即建 WS | 入队 → 按 chunkMs 实时发送 | 发结束包 → 等 final → 关 WS |
 | Mistral | StartWorker 即建 WS | int16 → base64 直推 | 周期 flush / `transcription.done` |
