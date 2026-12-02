@@ -10,7 +10,7 @@
 
 #include "fs_safe.h"
 #include "model_paths.h"
-#include "sha256.h"
+#include "model_verify.h"
 
 namespace fcitx::model_manager {
 
@@ -100,59 +100,62 @@ InstalledCheck CheckInstalledModel(const ModelSpec& spec,
             return check;
         }
 
-        const std::string path = versionDir + "/" + want.relativePath;
+        // 文件级规则（存在性/普通文件/尺寸/SHA-256）由共享 helper 提供；
+        // 以清单声明的字节数为硬上限：异常大的文件在读取内容前就被拒绝。
+        const FileVerifyResult result =
+            VerifyModelFile(want, versionDir, cancelled);
+        if (result.state == FileVerifyState::Ok) continue;
 
-        // 以清单声明的字节数为硬上限：异常大的文件在 fstat 阶段就被拒绝，
-        // 不会被完整读取（防止用户目录里的巨型文件耗尽 I/O）。
-        const FileDigestResult result = DigestFile(path, want.size, cancelled);
-        if (result.status == FileDigestStatus::Cancelled) {
+        if (result.state == FileVerifyState::Cancelled) {
             check.cancelled = true;
             check.detail = "校验已取消";
             return check;
         }
-        switch (result.status) {
-            case FileDigestStatus::Ok:
+
+        // 失败文件统一由 helper 回报；此处仅做安装器状态映射。
+        check.badFile = result.relativePath;
+        switch (result.state) {
+            case FileVerifyState::Ok:
+            case FileVerifyState::Cancelled:
+                // 上面已处理；此处仅为穷尽 switch。
                 break;
-            case FileDigestStatus::TooLarge:
-                check.state = InstalledState::Tampered;
-                check.badFile = want.relativePath;
-                check.detail = std::string("文件大于清单声明的大小: ") +
-                               want.relativePath;
-                return check;
-            case FileDigestStatus::NotRegularFile:
-                check.state = InstalledState::Tampered;
-                check.badFile = want.relativePath;
-                check.detail = std::string("不是普通文件: ") + want.relativePath;
-                return check;
-            case FileDigestStatus::OpenFailed:
+            case FileVerifyState::Missing:
+            case FileVerifyState::Symlink:
+            case FileVerifyState::LstatFailed:
+            case FileVerifyState::OpenFailed:
                 // 缺失与"打不开"都归为 tampered：从调用方看模型不可用，
                 // badFile/detail 已足够定位。
                 check.state = InstalledState::Tampered;
-                check.badFile = want.relativePath;
                 check.detail = std::string("缺少或无法以普通文件打开: ") +
-                               want.relativePath;
+                               result.relativePath;
                 return check;
-            case FileDigestStatus::ReadFailed:
-            case FileDigestStatus::Cancelled:
+            case FileVerifyState::NotRegular:
+                check.state = InstalledState::Tampered;
+                check.detail = std::string("不是普通文件: ") +
+                               result.relativePath;
+                return check;
+            case FileVerifyState::SizeMismatch:
+                check.state = InstalledState::Tampered;
+                if (result.size > want.size) {
+                    check.detail = std::string("文件大于清单声明的大小: ") +
+                                   result.relativePath;
+                } else {
+                    check.detail = std::string("大小不符: ") +
+                                   result.relativePath + "（期望 " +
+                                   std::to_string(want.size) + "，实际 " +
+                                   std::to_string(result.size) + "）";
+                }
+                return check;
+            case FileVerifyState::DigestMismatch:
+                check.state = InstalledState::Tampered;
+                check.detail = std::string("摘要不符: ") +
+                               result.relativePath;
+                return check;
+            case FileVerifyState::ReadFailed:
                 check.state = InstalledState::Unreadable;
-                check.badFile = want.relativePath;
-                check.detail = std::string("读取失败: ") + want.relativePath;
+                check.detail = std::string("读取失败: ") +
+                               result.relativePath;
                 return check;
-        }
-
-        if (result.size != want.size) {
-            check.state = InstalledState::Tampered;
-            check.badFile = want.relativePath;
-            check.detail = std::string("大小不符: ") + want.relativePath +
-                           "（期望 " + std::to_string(want.size) + "，实际 " +
-                           std::to_string(result.size) + "）";
-            return check;
-        }
-        if (ToHex(result.digest) != want.sha256Hex) {
-            check.state = InstalledState::Tampered;
-            check.badFile = want.relativePath;
-            check.detail = std::string("摘要不符: ") + want.relativePath;
-            return check;
         }
     }
 

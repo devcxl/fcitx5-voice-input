@@ -4,6 +4,7 @@
 #include <sys/stat.h>
 
 #include "model_paths.h"
+#include "model_verify.h"
 #include "sha256.h"
 
 namespace fcitx {
@@ -47,37 +48,31 @@ bool IsWellFormedSpec(const model_manager::ModelSpec& spec) {
 }
 
 /// 单文件判定。*out 用于在成功时回填绝对路径。
+/// 文件级规则（存在性/普通文件/尺寸/SHA-256）由 model_manager::VerifyModelFile
+/// 提供（与安装器共用同一实现）；这里只负责 addon 的状态映射。
 SherpaModelStatus VerifyFile(const std::string& versionDir,
                              const model_manager::ModelFileSpec& file,
-                             std::string* out) {    const std::string path = versionDir + "/" + file.relativePath;
-
-    struct stat st {};
-    if (::lstat(path.c_str(), &st) != 0) {
-        return errno == ENOENT || errno == ENOTDIR
-                   ? SherpaModelStatus::NotInstalled
-                   : SherpaModelStatus::Unreadable;
+                             std::string* out) {
+    const model_manager::FileVerifyResult verified =
+        model_manager::VerifyModelFile(file, versionDir);
+    switch (verified.state) {
+        case model_manager::FileVerifyState::Ok:
+            if (out) *out = versionDir + "/" + file.relativePath;
+            return SherpaModelStatus::Ok;
+        case model_manager::FileVerifyState::Missing:
+            return SherpaModelStatus::NotInstalled;
+        case model_manager::FileVerifyState::Symlink:
+        case model_manager::FileVerifyState::NotRegular:
+        case model_manager::FileVerifyState::SizeMismatch:
+        case model_manager::FileVerifyState::DigestMismatch:
+            return SherpaModelStatus::Tampered;
+        case model_manager::FileVerifyState::LstatFailed:
+        case model_manager::FileVerifyState::OpenFailed:
+        case model_manager::FileVerifyState::ReadFailed:
+        case model_manager::FileVerifyState::Cancelled:
+            return SherpaModelStatus::Unreadable;
     }
-    // 只接受普通文件：符号链接、目录、FIFO 都不是受控内容
-    // （安装器发布的是解包后的常规文件）。
-    if (!S_ISREG(st.st_mode)) return SherpaModelStatus::Tampered;
-    // 尺寸预检：不一致就不必哈希整个文件。
-    if (static_cast<uint64_t>(st.st_size) != file.size) {
-        return SherpaModelStatus::Tampered;
-    }
-
-    model_manager::Sha256Digest digest{};
-    uint64_t hashedSize = 0;
-    if (!model_manager::HashFileLimited(path, file.size, &digest, &hashedSize)) {
-        // 打开失败（EACCES / O_NOFOLLOW 拒绝链接）或读错误。
-        return SherpaModelStatus::Unreadable;
-    }
-    if (hashedSize != file.size) return SherpaModelStatus::Tampered;
-    if (model_manager::ToHex(digest) != file.sha256Hex) {
-        return SherpaModelStatus::Tampered;
-    }
-
-    if (out) *out = path;
-    return SherpaModelStatus::Ok;
+    return SherpaModelStatus::Unreadable;
 }
 
 std::string* SlotForRole(const std::string& role, SherpaModelVerification* result) {

@@ -9,6 +9,10 @@
 // 本层是纯函数：不读环境变量、不扫描目录、不做前缀匹配。调用方给出
 // 「清单项 + 版本目录绝对路径」，这里按 relativePath 精确打开每个文件，
 // 逐字节比对 SHA-256 与大小。
+//
+// 文件级规则（存在性、普通文件/非符号链接、尺寸、SHA-256）由安装器与 addon
+// 共用的 model_manager::VerifyModelFile（model_verify.h）实现；本文件只保留
+// 清单合法性、受控目录链与 addon 状态映射。
 
 #include <string>
 

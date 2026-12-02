@@ -7,7 +7,8 @@
 // 没装好），不能用于肯定。
 //
 // 校验以 O_NOFOLLOW 打开每个文件（见 sha256.cpp），因此符号链接会直接失败，
-// 不会把校验导向别处。
+// 不会把校验导向别处。逐文件规则由 model_verify.h 的 VerifyModelFile 提供
+// （addon 侧共用同一实现），本层只负责目录链与安装状态映射。
 
 #include <functional>
 #include <string>

@@ -253,6 +253,7 @@ set(ADDON_SOURCES
     src/addon/asr/utils/chat_asr_request.cpp
     src/model_manager/model_catalog.cpp
     src/model_manager/model_paths.cpp
+    src/model_manager/model_verify.h
     src/model_manager/sha256.cpp
     src/addon/llm/llm_client.cpp
 )
