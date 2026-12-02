@@ -74,8 +74,19 @@ if(SHERPA_ONNX_FOUND)
         ${CMAKE_SOURCE_DIR}/src/model_manager/install_events.cpp
         ${CMAKE_SOURCE_DIR}/src/model_manager/installed_model.cpp
     )
+    # 6 个 model_manager_* 测试共享的源文件：作为 OBJECT library 只编译一次，
+    # 各测试目标以 $<TARGET_OBJECTS:...> 复用；child/publish 的额外源仍留在各自目标。
+    add_library(model_manager_test_objects OBJECT ${MODEL_MANAGER_TEST_SOURCES})
+    target_include_directories(model_manager_test_objects PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/model_manager
+        ${CMAKE_SOURCE_DIR}/tests
+        ${JSONCPP_INCLUDE_DIRS}
+    )
+    target_link_libraries(model_manager_test_objects PRIVATE
+        LibArchive::LibArchive OpenSSL::Crypto ${JSONCPP_LIBRARIES} ${CMAKE_DL_LIBS})
     foreach(test_name model_manager_test model_manager_extract_test model_manager_fs_test model_manager_child_test model_manager_publish_test model_manager_safe_remove_test)
-        add_executable(${test_name} ${test_name}.cpp ${MODEL_MANAGER_TEST_SOURCES})
+        add_executable(${test_name} ${test_name}.cpp
+            $<TARGET_OBJECTS:model_manager_test_objects>)
         if(test_name STREQUAL "model_manager_child_test")
             target_sources(${test_name} PRIVATE
                 ${CMAKE_SOURCE_DIR}/src/model_manager/trial_load.cpp)
@@ -206,12 +217,34 @@ add_test(NAME realtime_terminal_state_test
     COMMAND realtime_terminal_state_test
 )
 
-add_executable(ws_frame_reassembly_test
-    ws_frame_reassembly_test.cpp
+# 以下 4 个 WS 测试目标（ws_frame_reassembly / ws_send_budget /
+# ws_invalid_response / ws_worker_boundary）共用的 ASR 源码，作为 OBJECT
+# library 只编译一次，再由各目标以 $<TARGET_OBJECTS:...> 复用。
+# include dirs 与链接库按原目标取值，保证共享源码的编译环境不变。
+add_library(ws_asr_test_objects OBJECT
     ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+)
+
+target_include_directories(ws_asr_test_objects PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+    ${JSONCPP_INCLUDE_DIRS}
+    ${CURL_INCLUDE_DIRS}
+)
+
+target_link_libraries(ws_asr_test_objects PRIVATE
+    ${FCITX5_LIBRARIES}
+    ${JSONCPP_LIBRARIES}
+    CURL::libcurl
+    ZLIB::ZLIB
+)
+
+add_executable(ws_frame_reassembly_test
+    ws_frame_reassembly_test.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 
 target_include_directories(ws_frame_reassembly_test PRIVATE
@@ -233,11 +266,10 @@ set_tests_properties(ws_frame_reassembly_test PROPERTIES TIMEOUT 120)
 
 add_executable(ws_send_budget_test
     ws_send_budget_test.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
+    # mistral_asr.cpp 仅本目标使用（mistral_session_test 另有独立副本），
+    # 不进入共享 OBJECT library，留在目标内编译。
     ${CMAKE_SOURCE_DIR}/src/addon/asr/mistral_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 
 target_include_directories(ws_send_budget_test PRIVATE
@@ -367,10 +399,7 @@ endforeach()
 # ── WS 非法服务端消息回归（仅追加，不影响上方 UI 测试块）──────────
 add_executable(ws_invalid_response_test
     ws_invalid_response_test.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 
 target_include_directories(ws_invalid_response_test PRIVATE
@@ -398,10 +427,7 @@ set_tests_properties(ws_invalid_response_realtime ws_invalid_response_volcengine
 
 add_executable(ws_worker_boundary_test
     ws_worker_boundary_test.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 target_include_directories(ws_worker_boundary_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
