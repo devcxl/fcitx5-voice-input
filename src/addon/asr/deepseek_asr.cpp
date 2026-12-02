@@ -11,6 +11,7 @@
 
 #include "protocol/deepseek_protocol.h"
 #include "utils/curl_callbacks.h"
+#include "utils/text_utils.h"
 #include "utils/wav_encoder.h"
 
 using namespace std::chrono_literals;
@@ -195,8 +196,7 @@ void DeepseekAsrSession::TranscribeWorker(std::vector<float> pcm) {
         return;
     }
 
-    text.erase(0, text.find_first_not_of(" \t\n\r"));
-    text.erase(text.find_last_not_of(" \t\n\r") + 1);
+    text = TrimAsciiWhitespace(text);
 
     // 转写文本属敏感个人信息，日志仅记录长度而非内容（PRD R-23）。
     FCITX_DEBUG() << "[voice-input:deepseek] final session="

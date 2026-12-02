@@ -293,6 +293,8 @@ set(ADDON_HEADERS
     src/addon/utils/thread_safe_queue.h
     src/addon/asr/utils/base64.h
     src/addon/asr/utils/curl_callbacks.h
+    src/addon/asr/utils/multipart_form.h
+    src/addon/asr/utils/text_utils.h
     src/addon/asr/utils/wav_encoder.h
     src/addon/asr/utils/sherpa_paths.h
     src/addon/asr/utils/chat_asr_request.h

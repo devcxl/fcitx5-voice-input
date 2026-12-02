@@ -11,6 +11,7 @@
 #include "protocol/realtime_protocol.h"
 #include "utils/asr_worker_boundary.h"
 #include "utils/curl_resources.h"
+#include "utils/pcm_convert.h"
 #include "utils/ws_frame_receiver.h"
 #include "utils/ws_frame_sender.h"
 
@@ -103,8 +104,7 @@ void RealtimeAsrSession::FeedAudio(const float* pcm, size_t frames) {
     if (!audioChunks_) return;
     std::vector<int16_t> chunk(frames);
     for (size_t i = 0; i < frames; ++i) {
-        float s = std::clamp(pcm[i], -1.0f, 1.0f);
-        chunk[i] = static_cast<int16_t>(s * 32767.0f);
+        chunk[i] = FloatToInt16(pcm[i]);
     }
     audioChunks_->Push(std::move(chunk));
 }
@@ -353,12 +353,12 @@ void RealtimeAsrSession::WorkerLoop() {
                 // 16k int16 → 24k float → 24k int16
                 std::vector<float> f16(chunk.size());
                 for (size_t i = 0; i < chunk.size(); ++i)
-                    f16[i] = static_cast<float>(chunk[i]) / 32768.0f;
+                    f16[i] = Int16ToFloat(chunk[i]);
                 std::vector<float> f24;
                 Upsample16kTo24k(f16, f24);
                 std::vector<int16_t> i24(f24.size());
                 for (size_t i = 0; i < f24.size(); ++i)
-                    i24[i] = static_cast<int16_t>(std::clamp(f24[i], -1.0f, 1.0f) * 32767.0f);
+                    i24[i] = FloatToInt16(f24[i]);
                 pending24k.insert(pending24k.end(), i24.begin(), i24.end());
             }
 

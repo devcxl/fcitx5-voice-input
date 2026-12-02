@@ -10,6 +10,7 @@
 #include "protocol/mistral_protocol.h"
 #include "utils/asr_worker_boundary.h"
 #include "utils/curl_resources.h"
+#include "utils/pcm_convert.h"
 #include "utils/ws_frame_receiver.h"
 #include "utils/ws_frame_sender.h"
 
@@ -93,8 +94,7 @@ void MistralAsrSession::FeedAudio(const float* pcm, size_t frames) {
     if (!audioChunks_) return;
     std::vector<int16_t> chunk(frames);
     for (size_t i = 0; i < frames; ++i) {
-        float s = std::clamp(pcm[i], -1.0f, 1.0f);
-        chunk[i] = static_cast<int16_t>(s * 32767.0f);
+        chunk[i] = FloatToInt16(pcm[i]);
     }
     audioChunks_->Push(std::move(chunk));
 }

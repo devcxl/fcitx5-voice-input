@@ -10,6 +10,7 @@
 #include <fcitx-utils/log.h>
 
 #include "capture/audio_buffer_segments.h"
+#include "utils/pcm_convert.h"
 
 namespace fcitx {
 namespace {
@@ -372,10 +373,8 @@ void PipeWireCapture::DrainLoop() {
                                          std::chrono::steady_clock::now().time_since_epoch())
                                          .count();
 
-                static constexpr float kFloatToInt16 = 32767.0f;
                 for (size_t i = 0; i < samples.size(); ++i) {
-                    float s = std::clamp(samples[i], -1.0f, 1.0f);
-                    frame.pcm[i] = static_cast<int16_t>(s * kFloatToInt16);
+                    frame.pcm[i] = FloatToInt16(samples[i]);
                 }
 
                 DeliverFrame(std::move(frame), epoch);

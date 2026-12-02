@@ -8,6 +8,7 @@
 
 #include "utils/sherpa_model_resolver.h"
 #include "utils/sherpa_paths.h"
+#include "utils/text_utils.h"
 
 namespace fcitx {
 
@@ -197,10 +198,9 @@ void SherpaOfflineAsrSession::TranscribeUtterance(std::vector<float> pcm) {
         return;
     }
 
-    text.erase(0, text.find_first_not_of(" \t\n\r"));
-    if (!text.empty()) {
-        text.erase(text.find_last_not_of(" \t\n\r") + 1);
-    }
+    // 空串/全空白返回空串：TrimAsciiWhitespace 内部显式处理，行为与原
+    // `find_last_not_of(...) + 1` 的空串保护一致。
+    text = TrimAsciiWhitespace(text);
 
     if (text.empty()) {
         FCITX_WARN() << "[voice-input:sherpa_offline] Empty result session="

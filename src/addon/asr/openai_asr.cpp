@@ -3,7 +3,6 @@
 #include <chrono>
 #include <ctime>
 #include <mutex>
-#include <sstream>
 #include <thread>
 
 #include <curl/curl.h>
@@ -13,47 +12,13 @@
 #include "utils/base64.h"
 #include "utils/chat_asr_request.h"
 #include "utils/curl_callbacks.h"
+#include "utils/multipart_form.h"
+#include "utils/text_utils.h"
 #include "utils/wav_encoder.h"
 
 using namespace std::chrono_literals;
 
 namespace fcitx {
-namespace {
-
-// Base64 编码已提取到 utils/base64.h，此处复用公共实现。
-
-std::string BuildMultipartBody(const std::vector<uint8_t>& wavData,
-                               const std::string& model,
-                               const std::string& language,
-                               const std::string& boundary) {
-    std::ostringstream body;
-
-    body << "--" << boundary << "\r\n"
-         << "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
-         << model << "\r\n";
-
-    if (!language.empty()) {
-        body << "--" << boundary << "\r\n"
-             << "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
-             << language << "\r\n";
-    }
-
-    body << "--" << boundary << "\r\n"
-         << "Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
-         << "Content-Type: audio/wav\r\n\r\n";
-
-    auto bodyStr = body.str();
-
-    std::string result;
-    result.reserve(bodyStr.size() + wavData.size() + boundary.size() + 8);
-    result += bodyStr;
-    result.append(reinterpret_cast<const char*>(wavData.data()), wavData.size());
-    result += "\r\n--" + boundary + "--\r\n";
-
-    return result;
-}
-
-} // namespace
 
 // ── OpenaiAsrSession ─────────────────────────────────────────
 
@@ -177,7 +142,13 @@ void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
         // language=auto 不发送（SiliconFlow 等端点严格校验，未知/非法字段会 400）
         const std::string language = (language_ == "auto") ? "" : language_;
         std::string boundary = "----VoiceInputFormBoundary" + std::to_string(time(nullptr));
-        multipartBody = BuildMultipartBody(wavData, modelName_, language, boundary);
+        std::vector<TextPart> fields;
+        fields.push_back(TextPart{"model", modelName_});
+        if (!language.empty()) {
+            fields.push_back(TextPart{"language", language});
+        }
+        multipartBody = BuildMultipartBody(boundary, fields, wavData,
+                                           "audio.wav", "audio/wav");
         contentType = "Content-Type: multipart/form-data; boundary=" + boundary;
         headers = curl_slist_append(headers, contentType.c_str());
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, multipartBody.c_str());
@@ -265,8 +236,7 @@ void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
         return;
     }
 
-    text.erase(0, text.find_first_not_of(" \t\n\r"));
-    text.erase(text.find_last_not_of(" \t\n\r") + 1);
+    text = TrimAsciiWhitespace(text);
 
     // 转写文本属敏感个人信息，日志仅记录长度而非内容（PRD R-23）
     FCITX_DEBUG() << "[voice-input:openai] final session=" << state->sessionId
