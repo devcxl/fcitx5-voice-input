@@ -84,9 +84,6 @@ private:
     std::atomic<uint64_t> generation_{0};
     std::atomic<uint64_t> utteranceCounter_{0};
     std::shared_ptr<ResultCoordinator> results_;
-
-    // Config
-    VoiceInputConfig config_;
 };
 
 } // namespace fcitx

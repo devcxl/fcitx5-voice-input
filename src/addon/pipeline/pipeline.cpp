@@ -11,6 +11,7 @@
 #include "capture/pulse_audio_capture.h"
 #endif
 #include "llm/llm_client.h"
+#include "utils/pcm_convert.h"
 
 using namespace std::chrono_literals;
 
@@ -19,6 +20,20 @@ namespace fcitx {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// Init 与 SetConfig 共用的 VAD 参数映射；两者必须保持一致。
+VADWorker::Config MakeVadConfig(const VoiceInputConfig& config) {
+    VADWorker::Config vadConfig;
+    vadConfig.speechThreshold =
+        static_cast<float>(config.vadThreshold.value()) / 100.0f;
+    vadConfig.silenceThreshold = vadConfig.speechThreshold * 0.7f;
+    vadConfig.endSilenceMs = config.silenceThresholdMs.value();
+    vadConfig.startFrames = config.startFrames.value();
+    vadConfig.preRollMs = config.preRollMs.value();
+    vadConfig.minSpeechMs = config.minSpeechMs.value();
+    vadConfig.maxSpeechMs = config.maxSpeechMs.value();
+    return vadConfig;
+}
 
 auto Milliseconds(Clock::time_point start, Clock::time_point end = Clock::now()) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
@@ -55,46 +70,21 @@ Pipeline::~Pipeline() {
 }
 
 void Pipeline::Init(const VoiceInputConfig& config) {
-    config_ = config;
-
-    VADWorker::Config vadConfig;
-    vadConfig.speechThreshold =
-        static_cast<float>(config_.vadThreshold.value()) / 100.0f;
-    vadConfig.silenceThreshold =
-        vadConfig.speechThreshold * 0.7f;
-    vadConfig.endSilenceMs = config_.silenceThresholdMs.value();
-    vadConfig.startFrames = config_.startFrames.value();
-    vadConfig.preRollMs = config_.preRollMs.value();
-    vadConfig.minSpeechMs = config_.minSpeechMs.value();
-    vadConfig.maxSpeechMs = config_.maxSpeechMs.value();
-
     FCITX_INFO() << "[voice-input] Init:"
-                 << " vadThreshold=" << config_.vadThreshold.value()
-                 << "% silenceThresholdMs=" << config_.silenceThresholdMs.value()
-                 << " startFrames=" << config_.startFrames.value()
-                 << " preRollMs=" << config_.preRollMs.value()
-                 << " minSpeechMs=" << config_.minSpeechMs.value()
-                 << " maxSpeechMs=" << config_.maxSpeechMs.value();
+                 << " vadThreshold=" << config.vadThreshold.value()
+                 << "% silenceThresholdMs=" << config.silenceThresholdMs.value()
+                 << " startFrames=" << config.startFrames.value()
+                 << " preRollMs=" << config.preRollMs.value()
+                 << " minSpeechMs=" << config.minSpeechMs.value()
+                 << " maxSpeechMs=" << config.maxSpeechMs.value();
 
-    vadWorker_->SetConfig(vadConfig);
+    vadWorker_->SetConfig(MakeVadConfig(config));
     vadWorker_->SetFrameQueue(&frameQueue_);
     vadWorker_->SetSpeechEventQueue(&speechEventQueue_);
 }
 
 void Pipeline::SetConfig(const VoiceInputConfig& config) {
-    config_ = config;
-
-    VADWorker::Config vadConfig;
-    vadConfig.speechThreshold =
-        static_cast<float>(config_.vadThreshold.value()) / 100.0f;
-    vadConfig.silenceThreshold =
-        vadConfig.speechThreshold * 0.7f;
-    vadConfig.endSilenceMs = config_.silenceThresholdMs.value();
-    vadConfig.startFrames = config_.startFrames.value();
-    vadConfig.preRollMs = config_.preRollMs.value();
-    vadConfig.minSpeechMs = config_.minSpeechMs.value();
-    vadConfig.maxSpeechMs = config_.maxSpeechMs.value();
-    vadWorker_->SetConfig(vadConfig);
+    vadWorker_->SetConfig(MakeVadConfig(config));
 }
 
 void Pipeline::SetLLMClient(std::unique_ptr<LLMClient> client) {
@@ -375,8 +365,7 @@ void Pipeline::AsrDispatcherLoop() {
 
             pendingAsrAudio_.reserve(pendingAsrAudio_.size() + ev.pcm.size());
             for (int16_t sample : ev.pcm) {
-                pendingAsrAudio_.push_back(
-                    static_cast<float>(sample) * (1.0f / 32768.0f));
+                pendingAsrAudio_.push_back(Int16ToFloat(sample));
             }
 
             // Batch to ~200ms chunks
