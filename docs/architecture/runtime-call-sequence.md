@@ -166,7 +166,7 @@ VADWorker                                         ▼
 | `Audio` | int16 → float，累计到 200ms（3200 samples）后 `FeedAudio()`；`End` 时补发剩余部分 |
 | `End` | `FeedAudio` 残余 → `session->End()` → 交给 `SessionReaper` |
 | `Cancel` | `SkipSession` → `session->Cancel()` → 交给 `SessionReaper` |
-| 空闲 | 每 5ms 轮询队列；每 500ms 调 `results_->ExpireStale()` 放行卡死的队首语音段 |
+| 空闲 | `WaitPop` 最多等待 500ms（事件到达即醒，`Pause()` 通过 `Stop()` 唤醒）；每次唤醒按 500ms 节奏调 `results_->ExpireStale()` 放行卡死的队首语音段 |
 
 `Begin` 时持有 `engineMutex_` 直到会话登记与 worker 启动完成，避免配置热切换与 `StartSession` 交叉。
 

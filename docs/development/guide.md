@@ -74,6 +74,8 @@ ctest --test-dir build --output-on-failure
 
 测试覆盖 WS 帧重组、结果保序、Realtime 终态判定、会话生命周期等关键路径，完整清单见[测试概览](/testing/)。CI 中 `ci.yml` 的 tests job 在 Ubuntu 26.04 上开启 `BUILD_TESTS` 并执行 `ctest`。
 
+测试源码按复用组织：`tests/CMakeLists.txt` 与 `src/model_gui/tests/CMakeLists.txt` 用 OBJECT library（`model_manager_test_objects`、`ws_asr_test_objects`、`model_gui_test_shared_objects`）让多个测试目标只编译一次共享源码；网络/文件/等待夹具集中在 `tests/support/`（`socket_util.h`、`test_wait.h`、`test_fs.h`），model_gui 的安装器与 `--check-model` 运行器共用 `QProcessRunner` 基类。
+
 ## 代码结构导航
 
 ```
@@ -82,18 +84,23 @@ src/addon/
 ├── engine_results.cpp     # 识别结果上屏/状态栏/preedit（engine.cpp 拆分）
 ├── engine_backend.cpp/.h  # 后端快照、工厂与热切换
 ├── engine_asr_prepare.cpp/.h # 本地模型异步准备
+├── backend_registry.h     # ASR 后端元数据单一注册表（名称/子配置/INI/枚举/本地标志）
 ├── types.h                # AudioFrame/SpeechEvent/AsrResult 类型定义
 ├── config/                # FCITX_CONFIGURATION 配置定义（全局 + 6 个后端子配置）
 ├── capture/               # 音频捕获：PulseAudio（优先）/ PipeWire（fallback）
 ├── vad/                   # Silero ONNX VAD + Idle/Speaking 状态机
 ├── pipeline/              # 管道编排、结果汇聚（保序 + LLM 后处理）
 ├── asr/                   # AsrEngine/AsrSession 抽象与各后端实现
-│   └── utils/             # Base64、WS 帧收发、超时预算、受控模型解析/校验
+│   ├── batch_asr_session.h      # 整段上传型会话基类（OpenAI/DeepSeek 共用）
+│   ├── streaming_asr_session.h  # WS 流式会话骨架（音频队列/End 预算/异常边界）
+│   └── utils/             # Base64、WS 帧收发（ws_frame_*/ws_deadline/ws_connect）、multipart_form、text_utils、受控模型解析/校验
 ├── llm/                   # LLM 后处理（流式/非流式，generation 取消）
-└── utils/                 # Lock-free ring buffer、线程安全队列
+└── utils/                 # audio_buffer、thread_safe_queue、pcm_convert、timing
 
-src/model_manager/         # 受控模型安装器（清单/校验/解包/试加载/原子发布）
-src/model_gui/             # fcitx5-configtool 的 Qt 模型管理插件
+src/model_manager/         # 受控模型安装器（清单/校验/解包/试加载/原子发布；model_verify.h 与 addon 共用）
+src/model_gui/             # fcitx5-configtool 的 Qt 模型管理插件（含 tests/；qprocess_runner.cpp/.h 子进程运行器基类）
+tests/                     # 单元/集成/协议测试（BUILD_TESTS=ON）
+└── support/               # 共享夹具：假 WS/Pulse/PipeWire 服务端、socket/wait/fs 原语
 ```
 
 数据流：`FrameQueue → VADWorker → SpeechEventQueue → AsrSession worker → ResultCoordinator → eventDispatcher → 主线程上屏`。
@@ -113,6 +120,8 @@ src/model_gui/             # fcitx5-configtool 的 Qt 模型管理插件
 - **Ring buffer**：故意不提供 `Clear()`（避免与回调 data race），清空用 `Read()` drain 模式。
 - **配置热加载**：`setConfig()` → 保存 `voiceinput.conf` + `pipeline_->SetConfig()`；仅后端变化或当前无可用引擎时重建 ASR，子配置也只重载对应活跃后端。
 - **本地模型**：只从编译期清单解析固定 id/version，`Init` 前逐文件校验 SHA-256；不在 addon 中扫描目录或接受用户模型路径。模型加载必须在 `AsrPrepareCoordinator` 后台线程完成，主线程只轮询结果。
+- **ASR 后端注册表**：`src/addon/backend_registry.h` 的 `kAsrBackends` 是名称、子配置路径、INI 文件、引擎类型、本地标志、状态槽与 AutoCommit 能力的唯一来源，数组顺序即配置枚举。
+- **分发/回收等待**：`AsrDispatcherLoop` 用 `ThreadSafeQueue::WaitPop`（500ms 上限）替代忙等，`Pause()` 唤醒等待者；会话 join 等 `WorkerCompletion` 条件变量，不做固定间隔轮询。
 
 ## CI 与发布
 

@@ -52,12 +52,12 @@ v4.1（提案）:
 ┌────────────────────────────────────────────────────────────────────┐
 │ ASR Event Dispatcher (单线程，永不阻塞)                             │
 │  while running:                                                    │
-│    event = speechEventQueue_.Pop()                                 │
+│    event = speechEventQueue_.WaitPop(500ms)                         │
 │    switch event.type:                                              │
 │      Begin:                                                        │
 │        if activeSession_:                                          │
 │          activeSession_->Cancel()                                  │
-│          drainingSessions_.push(std::move(activeSession_))         │
+│          reaper_->Add(std::move(activeSession_))                   │
 │        activeSession_ = asrEngine_->StartSession()                 │
 │        // 立即返回，新 WS 握手在后台                                │
 │      Audio:                                                        │
@@ -66,15 +66,17 @@ v4.1（提案）:
 │      End:                                                          │
 │        if activeSession_:                                          │
 │          activeSession_->End()    // 立即返回                       │
-│          drainingSessions_.push(std::move(activeSession_))         │
+│          reaper_->Add(std::move(activeSession_))                   │
 │      Cancel:                                                       │
 │        if activeSession_:                                          │
 │          activeSession_->Cancel()  // 立即返回                      │
-│          drainingSessions_.push(std::move(activeSession_))         │
+│          reaper_->Add(std::move(activeSession_))                   │
 │                                                                    │
-│  // drainingSessions_ 由 SessionReaper 线程处理: join + 清理       │
+│  // 已结束会话交给 SessionReaper 线程: join + 清理                 │
 └────────────────────────────────────────────────────────────────────┘
 ```
+
+> 实际实现按上述语义：分发循环用 `ThreadSafeQueue::WaitPop`（500ms 上限）而非忙等，`Pause()` 通过 `Stop()` 唤醒；已结束会话由 `SessionReaper::Add()` 接收，回收线程异步 join，分发线程不等待。
 
 ### 生命周期对比
 
@@ -111,13 +113,14 @@ Engine ─→ weak_ptr<AsrSession> 追踪活跃 Session
 
 ```cpp
 /// 一次语音识别会话。FeedAudio / End / Cancel 必须线程安全。
-/// 实现必须启用 enable_shared_from_this，worker 线程捕获 shared_ptr<State>，
-/// 绝不捕获裸 this。
+/// 实现必须启用 enable_shared_from_this，worker 线程以 shared_ptr 保活会话
+/// 或共享 State，绝不捕获裸 this。
 class AsrSession : public std::enable_shared_from_this<AsrSession> {
 public:
     struct State {
         std::atomic<bool> cancelled{false};
         std::atomic<bool> finished{false};
+        WorkerCompletion workerDone;   // mutex + condition_variable，join 等待标志
         uint64_t sessionId{0};
     };
 
@@ -130,14 +133,13 @@ public:
     virtual void End() = 0;
 
     /// 强制取消。永不阻塞。
-    /// 设 cancelled 标志 + 主动 close socket + 设短超时轮询。
-    /// 线程在有限时间内自行退出，由 Reaper 线程 join。
+    /// 设 cancelled 标志并唤醒 worker；线程在有限时间内自行退出，由 Reaper 线程 join。
     virtual void Cancel() = 0;
 
     /// 获取共享状态（用于 Engine 追踪 + Reaper 判断）
     std::shared_ptr<State> GetState() const { return state_; }
 
-    /// 用于 Reaper 线程 join
+    /// 用于 Reaper 线程 join：等待 workerDone 条件变量，超时后 detach。
     virtual void JoinWithTimeout(std::chrono::milliseconds timeout) = 0;
 
 protected:
@@ -151,14 +153,15 @@ protected:
 ```cpp
 class AsrEngine {
 public:
+    static constexpr size_t kMaxActiveSessions = 3;
+
     virtual ~AsrEngine();
 
     virtual bool Init(const Config& config) = 0;
 
-    /// 创建新会话。返回 shared_ptr，内部用 weak_ptr 追踪。
-    /// 若当前有活跃会话未结束，内部自动 Cancel（不阻塞）。
-    /// 超过 maxActiveSessions 限制时，取消最旧会话。
-    virtual std::shared_ptr<AsrSession> StartSession() = 0;
+    /// 创建新会话，内部用 weak_ptr 追踪。
+    /// 容量已满时同时返回被取消的最旧会话 ID（调用方负责跳过其结果）。
+    virtual AsrSessionStart StartSession() = 0;
 
     /// 取消所有由本 Engine 创建的活跃 Session。
     /// 用于 deactivate / backend 切换 / 配置热更新前。
@@ -166,17 +169,19 @@ public:
 
     virtual const char* Name() const = 0;
 
-    void SetResultCallback(ResultCallback cb);
-    void SetErrorCallback(ErrorCallback cb);
+    void SetResultCallback(AsrSession::ResultCallback cb);
+    void SetErrorCallback(AsrSession::ErrorCallback cb);
 
 protected:
-    ResultCallback resultCb_;
-    ErrorCallback errorCb_;
+    /// 容量裁剪 → 分配 id → 构造（锁外）→ 登记回调与 weak_ptr。
+    template <typename SessionFactory>
+    AsrSessionStart StartSessionWith(SessionFactory&& factory);
+
+    AsrSession::ResultCallback resultCb_;
+    AsrSession::ErrorCallback errorCb_;
 
     std::mutex sessionsMutex_;
     std::unordered_map<uint64_t, std::weak_ptr<AsrSession>> sessions_;
-    uint64_t nextSessionId_{1};
-    size_t maxActiveSessions_{3};
 };
 ```
 
@@ -186,21 +191,18 @@ protected:
 /// 独立线程，负责 join 已 End/Cancel 的 Session，释放资源。
 /// 避免 Pipeline 线程被阻塞，也避免 main 线程析构时 detach。
 ///
-/// Pipeline 将已结束的 Session 移入 drainingSessions_，
-/// Reaper 在其后台线程中 JoinWithTimeout，完成后移除。
+/// Pipeline 通过 Add() 投递已结束的 Session，回收线程按 15s 上限
+/// JoinWithTimeout；不保留常驻 draining 容器，也不阻塞暂停/热切换。
 class SessionReaper {
 public:
     SessionReaper();
-    ~SessionReaper();
+    ~SessionReaper();   // 入队 nullptr 哨兵、join 回收线程，再对残留会话 Cancel + 零超时 join
 
     void Add(std::shared_ptr<AsrSession> session);
 
-    /// 回收所有剩余 Session（析构时调用）
-    void DrainAll();
-
 private:
     void ReaperLoop();
-    std::thread thread_;
+    std::unique_ptr<std::thread> thread_;
     ThreadSafeQueue<std::shared_ptr<AsrSession>> reapQueue_;
     std::atomic<bool> running_{false};
 };
@@ -230,7 +232,7 @@ SessionReaper 线程
 
 | 后端 | 参数 | 现状 |
 |------|------|------|
-| OpenAI whisper/chat | `CURLOPT_TIMEOUT=30s`, `CONNECTTIMEOUT=10s` | 单次 HTTP 请求最长 30s；**可能超过** `SessionReaper` 的 `JoinWithTimeout(15s)` 预算，超出后由 reaper 放弃 join（现状，本文不收敛） |
+| OpenAI whisper/chat | `CURLOPT_TIMEOUT=30s`, `CONNECTTIMEOUT=10s` | 单次 HTTP 请求最长 30s；**可能超过** `SessionReaper` 的 `JoinWithTimeout(15s)` 预算，超出后由回收线程 detach（现状，本文不收敛） |
 | OpenAI Realtime | `CONNECTTIMEOUT=10s`, `CURLOPT_TIMEOUT=15s`；WS 发送单次预算 10s、`End` 总预算 8s | 建连 15s 内失败退出；`End()` 在 8s 预算内交出兜底 final |
 | Volcengine | `CONNECTTIMEOUT=10s`, `CURLOPT_TIMEOUT=15s`；recv 轮询切片 20ms（End 路径 50ms） | 线程 15s 内退出 |
 | Mistral | `CONNECTTIMEOUT=10s`, `CURLOPT_TIMEOUT=15s`；WS 发送/收尾同 `WsDeadline` 预算 | 线程 15s 内退出 |
@@ -244,35 +246,29 @@ SessionReaper 线程
 | 类型 | 上限 | 超限策略 |
 |------|------|----------|
 | 活跃 Session | 3 | 取消最旧的 Session |
-| draining Session | 8 | 阻塞 Pipeline（罕见，仅 Reaper 积压时） |
+| 回收队列（Reaper 积压） | 无显式上限 | 会话在 `SessionReaper` 队列排队，逐个 `JoinWithTimeout(15s)`；积压只延后释放，不阻塞分发线程 |
 
 ---
 
 ## 结果过滤
 
-每个 `AsrResult` 携带 `sessionId`，Pipeline 在 commit 前按 session 过滤：
+每个 `AsrResult` 携带 `sessionId` / `utteranceId` / `generation`，过滤与提交分两段：
 
 ```cpp
 struct AsrResult {
-    uint64_t generation;      // 同 v3，过滤 activate/deactivate 过期
-    uint64_t sessionId;       // 新增，过滤 cancelled session 的残留结果
-    uint64_t utteranceId;
     std::string text;
+    uint64_t generation;      // 过滤 activate/deactivate 过期
+    uint64_t sessionId;       // 过滤 cancelled / 被替换会话的残留结果
+    uint64_t utteranceId;     // OrderedResultBuffer 的序键
     bool isLLMRefined;
     bool isPartial;
+    bool isError;
 };
 ```
 
-commit 逻辑：
-
-```cpp
-// 只有当前 activeSession_ 对应 sessionId 的结果才 commit
-if (result.sessionId != activeSessionId_) {
-    FCITX_DEBUG() << "Dropped stale result from session "
-                  << result.sessionId;
-    return;
-}
-```
+- 分发线程在 `Begin` 时调用 `ResultCoordinator::RegisterSession(sessionId, {generation, utteranceId})`；容量裁剪、替换旧会话、`Cancel` 等路径先 `SkipSession()`，构造期即失败的会话用 `SkipUtterance()`。
+- `ResultCoordinator::RegisterSession()` 只在 `accepting_` 且 generation 等于当前时登记；`HandleAsrResult()` 对未登记（已 Skip / 过期）会话的结果直接丢弃，最终结果交给 `OrderedResultBuffer` 按 utteranceId 保序。
+- `ResultQueue` → `eventDispatcher_.schedule()` → 主线程 `PollResults()`；主线程只提交 generation 匹配当前激活的结果，不再按 `activeSessionId_` 比较（该字段在 `End`/`Cancel` 时即清零）。
 
 ---
 
@@ -301,29 +297,69 @@ Capture → [FrameQueue] → VAD → [SpeechEventQueue] → Pipeline → [Result
 
 ```cpp
 void Pipeline::AsrDispatcherLoop() {
+    auto lastStaleCheck = Clock::now();
     while (running_) {
-        SpeechEvent ev = speechEventQueue_.Pop();
-        switch (ev.type) {
+        SpeechEvent ev;
+        const bool haveEvent = speechEventQueue_.WaitPop(ev, 500ms);
+        if (!running_) break;
 
-        case Begin:
-            // 取消当前会话
+        const auto now = Clock::now();
+        if (now - lastStaleCheck >= 500ms) {
+            lastStaleCheck = now;
+            // 检查保序闸门是否有停滞段需要放行
+            results_->ExpireStale();
+        }
+        if (!haveEvent) continue;
+
+        switch (ev.type) {
+        case Begin: {
+            std::unique_lock<std::mutex> engineLock(engineMutex_);
+            if (!running_ || !asrEngine_) break;
             if (activeSession_) {
+                results_->SkipSession(activeSessionId_);
                 activeSession_->Cancel();
                 reaper_->Add(std::move(activeSession_));
+                activeSessionId_ = 0;
             }
-            // 创建新会话
-            activeSession_ = asrEngine_->StartSession();
+            const uint64_t uid = ++utteranceCounter_;
+            auto start = asrEngine_->StartSession();
+            if (start.cancelledSessionId) {
+                results_->SkipSession(*start.cancelledSessionId);  // 容量裁剪
+            }
+            activeSession_ = std::move(start.session);
+            if (!activeSession_ || activeSession_->GetState()->finished) {
+                results_->SkipUtterance(uid);   // 无会话 / 构造期已失败
+                activeSession_.reset();
+                break;
+            }
             activeSessionId_ = activeSession_->GetState()->sessionId;
+            results_->RegisterSession(activeSessionId_, {generation_, uid});
+            activeSession_->StartWorker();
+            pendingAsrAudio_.clear();
             break;
+        }
 
-        case Audio:
-            if (activeSession_) {
-                activeSession_->FeedAudio(ev.pcm.data(), ev.pcm.size());
+        case Audio: {
+            if (!activeSession_ || ev.pcm.empty()) break;
+            for (int16_t sample : ev.pcm) {
+                pendingAsrAudio_.push_back(Int16ToFloat(sample));
+            }
+            // 3200 samples = 200ms
+            if (pendingAsrAudio_.size() >= 3200) {
+                activeSession_->FeedAudio(pendingAsrAudio_.data(),
+                                          pendingAsrAudio_.size());
+                pendingAsrAudio_.clear();
             }
             break;
+        }
 
         case End:
             if (activeSession_) {
+                if (!pendingAsrAudio_.empty()) {
+                    activeSession_->FeedAudio(pendingAsrAudio_.data(),
+                                              pendingAsrAudio_.size());
+                    pendingAsrAudio_.clear();
+                }
                 activeSession_->End();
                 reaper_->Add(std::move(activeSession_));
                 activeSessionId_ = 0;
@@ -332,10 +368,12 @@ void Pipeline::AsrDispatcherLoop() {
 
         case Cancel:
             if (activeSession_) {
+                results_->SkipSession(activeSessionId_);
                 activeSession_->Cancel();
                 reaper_->Add(std::move(activeSession_));
                 activeSessionId_ = 0;
             }
+            pendingAsrAudio_.clear();
             break;
         }
     }
@@ -358,8 +396,8 @@ setConfig(rawConfig)
     │
     ├─ 2. CancelAllSessions()
     │       asrEngine_->CancelAllSessions();
-    │       activeSession_.reset();
-    │       reaper_.DrainAll();    ← 等所有旧 Session 结束
+    │       activeSession_->Cancel();
+    │       reaper_->Add(std::move(activeSession_));   ← 异步回收，不等待
     │
     ├─ 3. ReplaceAsrEngine()   ← 仅 backend 切换时
     │       asrEngine_ = CreateAsrEngine();
@@ -393,22 +431,22 @@ setConfig(rawConfig)
 
 1. 新增 `AsrSession` 基类（`shared_from_this` + `State` + `JoinWithTimeout`）
 2. 新增 `SessionReaper` 类
-3. `AsrEngine` 改为工厂模式，`StartSession()` 返回 `shared_ptr`
+3. `AsrEngine` 改为工厂模式，`StartSession()` 返回 `AsrSessionStart`（会话 + 被容量裁剪的旧会话 ID）
 4. Engine 内部 `weak_ptr` 追踪活跃 Session
-5. Pipeline 改用 `shared_ptr` + `drainingSessions_` + `SessionReaper`
+5. Pipeline 改用 `shared_ptr` + `SessionReaper`（不保留常驻 draining 容器）
 6. 所有 `resultCb_` 结果带 `sessionId`
 
 ### Phase 2: 资源保障
 
 7. Volcengine recv 加 500ms 轮询超时 + Cancel 时 close socket
-8. 队列加容量上限 + 事件感知策略
+8. 队列加容量上限（事件感知优先级未落地，见「队列架构（现状）」）
 9. `maxActiveSessions=3` 限制
 
 ### Phase 3: 配置热更新安全
 
 10. `pause/resume` Pipeline 状态
-11. `DrainAll` 等待旧 Session 结束
-12. 配置更新顺序: pause → cancel → drain → replace → init → resume
+11. 会话取消后交 `SessionReaper` 异步 join（暂停/热切换不等待旧 Session 结束）
+12. 配置更新顺序: pause → cancel → replace → init → resume（旧会话交 Reaper 异步回收）
 
 ---
 
@@ -416,10 +454,10 @@ setConfig(rawConfig)
 
 | # | 问题 | v4 原文 | v4.1 修复 |
 |---|------|---------|-----------|
-| 1 | UAF | `unique_ptr` + `reset()` 后线程还在访问 `this` | `shared_ptr` + `drainingSessions_` + Reaper |
+| 1 | UAF | `unique_ptr` + `reset()` 后线程还在访问 `this` | `shared_ptr` + `SessionReaper` 回收队列 |
 | 2 | 析构 `detach` 危险 | `Cancel()` 超时后直接 `detach()` | `JoinWithTimeout` + Reaper 线程统一回收 |
 | 3 | 所有权矛盾 | `unique_ptr` 给 Pipeline 但 Engine 又要取消 | `shared_ptr` + Engine 内部 `weak_ptr` 追踪 |
-| 4 | 取消后结果误提交 | 无 sessionId 过滤 | 所有 `AsrResult` 带 `sessionId`，commit 前检查 |
+| 4 | 取消后结果误提交 | 无 sessionId 过滤 | 所有 `AsrResult` 带 `sessionId`，`ResultCoordinator` 按登记/跳过结果过滤 |
 | 5 | 队列丢弃不安全 | 统一"丢弃最旧" | 设计为事件感知队列、`End`/`Cancel` 优先保留；**未落地**，现状见「队列架构（现状）」 |
 | 6 | 连接池过早 | 引入 ConnectionPool | 暂不实现，一句话一个 WS 连接 |
 | 7 | Cancel 只设标志不够 | 仅 `cancelled_ = true` | + 短超时轮询 + 主动 close socket + curl 超时 |
