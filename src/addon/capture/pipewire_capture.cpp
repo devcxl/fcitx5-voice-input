@@ -120,7 +120,7 @@ bool PipeWireCapture::Start() {
     context_ = pw_.pw_context_new(pw_.pw_thread_loop_get_loop(loop_), nullptr, 0);
     if (!context_) {
         FCITX_ERROR() << "[voice-input:pw] Failed to create pw_context";
-        Cleanup(false);
+        Cleanup();
         UnloadLib();
         return false;
     }
@@ -128,7 +128,7 @@ bool PipeWireCapture::Start() {
     core_ = pw_.pw_context_connect(context_, nullptr, 0);
     if (!core_) {
         FCITX_ERROR() << "[voice-input:pw] Failed to connect pw_context";
-        Cleanup(false);
+        Cleanup();
         UnloadLib();
         return false;
     }
@@ -145,7 +145,7 @@ bool PipeWireCapture::Start() {
     stream_ = pw_.pw_stream_new(core_, "voice-input-capture", props);
     if (!stream_) {
         FCITX_ERROR() << "[voice-input:pw] Failed to create pw_stream";
-        Cleanup(false);
+        Cleanup();
         UnloadLib();
         return false;
     }
@@ -180,7 +180,7 @@ bool PipeWireCapture::Start() {
                                           params, 1);
     if (connectResult < 0) {
         FCITX_ERROR() << "[voice-input:pw] pw_stream_connect failed: " << connectResult;
-        Cleanup(false);
+        Cleanup();
         UnloadLib();
         return false;
     }
@@ -189,7 +189,7 @@ bool PipeWireCapture::Start() {
     if (pw_.pw_thread_loop_start(loop_) < 0) {
         running_ = false;
         FCITX_ERROR() << "[voice-input:pw] Failed to start pw_thread_loop";
-        Cleanup(false);
+        Cleanup();
         UnloadLib();
         return false;
     }
@@ -226,16 +226,13 @@ void PipeWireCapture::Stop() {
                      << ringDropped << " drain=" << drainDiscarded;
     }
 
-    Cleanup(false);
+    Cleanup();
     UnloadLib();
     running_ = false;
     FCITX_INFO() << "[voice-input:pw] Capture stopped";
 }
 
-void PipeWireCapture::Cleanup(bool stopLoop) {
-    if (stopLoop && loop_) {
-        pw_.pw_thread_loop_stop(loop_);
-    }
+void PipeWireCapture::Cleanup() {
     if (stream_) {
         pw_.pw_stream_destroy(stream_);
         stream_ = nullptr;

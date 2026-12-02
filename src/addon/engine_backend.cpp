@@ -70,7 +70,7 @@ std::unique_ptr<AsrEngine> CreateAsrEngine(const AsrBackendSnapshot& snapshot) {
 
     try {
         if (!engine->Init(snapshot.config)) return nullptr;
-    } catch (const std::exception& e) {
+    } catch (const std::exception&) {
         // 只记录异常类型，不输出可能含凭据/路径的 what() 之外的上下文。
         FCITX_ERROR() << "[voice-input] ASR init threw: backend="
                       << snapshot.backend;

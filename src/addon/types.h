@@ -26,8 +26,6 @@ struct SpeechEvent {
 
 struct AsrResult {
     std::string text;
-    int64_t start_ms = 0;
-    int64_t end_ms = 0;
     uint64_t generation = 0;
     uint64_t sessionId = 0;
     uint64_t utteranceId = 0;

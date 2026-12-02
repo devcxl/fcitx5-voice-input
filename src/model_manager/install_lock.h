@@ -18,8 +18,6 @@ enum class LockStatus {
     Failed,     // 无法创建/打开锁文件（权限、磁盘、路径）
 };
 
-const char* LockStatusName(LockStatus status);
-
 /// RAII 锁。析构即解锁。
 class InstallLock {
 public:

@@ -85,8 +85,6 @@ enum class PublishedPathState {
     Uncertain,   // 路径已不可解析，或指向另一个 inode（父目录被搬走/替换）
 };
 
-const char* PublishedPathStateName(PublishedPathState state);
-
 /// 比较"已钉住父目录下的子项"与"按路径解析的 finalDir"是否为同一 inode。
 ///
 /// 调用方必须传入**发布时实际使用的** parentFd；本函数只做快照，不做修复。

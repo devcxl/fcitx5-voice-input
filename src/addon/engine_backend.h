@@ -7,11 +7,9 @@
 //   2. 按快照构造并 Init 引擎（CreateAsrEngine），可在任意线程调用；
 //   3. 本地模型的后台准备器（AsrPrepareCoordinator）与 GUI 可查询的只读状态。
 
-#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <mutex>
 #include <string>
 
 #include <fcitx-config/configuration.h>

@@ -46,14 +46,6 @@ bool SplitParent(const std::string& path, std::string* parent, std::string* leaf
 
 } // namespace
 
-const char* PublishedPathStateName(PublishedPathState state) {
-    switch (state) {
-        case PublishedPathState::Ok: return "ok";
-        case PublishedPathState::Uncertain: return "uncertain";
-    }
-    return "uncertain";
-}
-
 PublishedPathState CheckPublishedPath(int parentFd, const std::string& leaf,
                                      const std::string& finalDir) {
     if (parentFd < 0 || leaf.empty() || finalDir.empty()) {

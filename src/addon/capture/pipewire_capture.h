@@ -33,7 +33,7 @@ private:
     void OnProcessImpl(uint64_t epoch);
     bool LoadLib();
     void UnloadLib();
-    void Cleanup(bool stopLoop);
+    void Cleanup();
     void DrainLoop();
     size_t DiscardPendingSamples();
     void PushSamples(const float* pcm, size_t frames);

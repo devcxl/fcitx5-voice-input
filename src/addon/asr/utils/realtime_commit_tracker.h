@@ -63,12 +63,6 @@ public:
     /// 已确认的 End item id（空表示服务端尚未确认，或 End commit 未被接受）。
     const std::string& EndItemId() const { return endItemId_; }
 
-    void Reset() {
-        itemsInFlight_.clear();
-        endItemId_.clear();
-        endCommitSent_ = false;
-    }
-
 private:
     bool IsFinalCompletedItem(const std::string& itemId) const {
         if (!endCommitSent_) return false;

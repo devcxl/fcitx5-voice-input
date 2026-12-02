@@ -30,7 +30,6 @@ public:
     SherpaRecognizerHolder(const SherpaRecognizerHolder&) = delete;
     SherpaRecognizerHolder& operator=(const SherpaRecognizerHolder&) = delete;
 
-    const SherpaOnnxOnlineRecognizer* Raw() const { return recognizer_; }
     const SherpaOnnxOnlineStream* CreateStream() const;
     void DestroyStream(const SherpaOnnxOnlineStream* stream) const;
 

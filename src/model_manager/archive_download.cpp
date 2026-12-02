@@ -82,18 +82,6 @@ int ProgressCallback(void* clientp, curl_off_t dlTotal, curl_off_t dlNow,
 
 } // namespace
 
-const char* DownloadStatusName(DownloadStatus status) {
-    switch (status) {
-        case DownloadStatus::Ok: return "ok";
-        case DownloadStatus::Cancelled: return "cancelled";
-        case DownloadStatus::NetworkError: return "network_error";
-        case DownloadStatus::HttpError: return "http_error";
-        case DownloadStatus::TooLarge: return "too_large";
-        case DownloadStatus::IoError: return "io_error";
-    }
-    return "io_error";
-}
-
 DownloadResult DownloadArchive(const ModelSpec& spec, const std::string& destPath,
                                const DownloadCallbacks& callbacks) {
     DownloadResult result;

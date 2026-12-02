@@ -23,8 +23,6 @@ enum class ArchiveSourceStatus {
     Internal,
 };
 
-const char* ArchiveSourceStatusName(ArchiveSourceStatus status);
-
 struct ArchiveSourceResult {
     ArchiveSourceStatus status = ArchiveSourceStatus::Ok;
     std::string detail;

@@ -9,15 +9,6 @@
 
 namespace fcitx::model_manager {
 
-const char* LockStatusName(LockStatus status) {
-    switch (status) {
-        case LockStatus::Acquired: return "acquired";
-        case LockStatus::Busy: return "busy";
-        case LockStatus::Failed: return "failed";
-    }
-    return "failed";
-}
-
 InstallLock::~InstallLock() { Release(); }
 
 LockStatus InstallLock::TryAcquire(const std::string& lockPath,

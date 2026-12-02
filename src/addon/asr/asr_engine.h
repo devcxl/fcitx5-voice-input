@@ -83,6 +83,7 @@ public:
     /// 取消所有由本 Engine 创建的活跃 Session。
     virtual void CancelAllSessions();
 
+    /// 后端标识：仅供日志/诊断与测试断言使用，运行时行为不得依赖它。
     virtual const char* Name() const = 0;
 
     /// 已加载模型的身份（仅本地后端有意义）。
@@ -105,7 +106,7 @@ protected:
                 ++it;
             }
         }
-        if (sessions_.size() < maxActiveSessions_) {
+        if (sessions_.size() < kMaxActiveSessions) {
             return std::nullopt;
         }
 
@@ -133,7 +134,6 @@ protected:
 
     std::mutex sessionsMutex_;
     std::unordered_map<uint64_t, std::weak_ptr<AsrSession>> sessions_;
-    size_t maxActiveSessions_{kMaxActiveSessions};
 
 private:
     inline static std::atomic<uint64_t> nextSessionId_{1};
