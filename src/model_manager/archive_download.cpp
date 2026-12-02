@@ -9,6 +9,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include "fs_safe.h"
+
 namespace fcitx::model_manager {
 
 namespace {
@@ -42,15 +44,9 @@ size_t WriteCallback(char* data, size_t size, size_t nmemb, void* userdata) {
         sink->tooLarge = true;
         return 0;
     }
-    size_t offset = 0;
-    while (offset < bytes) {
-        const ssize_t n = ::write(sink->fd, data + offset, bytes - offset);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            sink->ioError = true;
-            return 0;
-        }
-        offset += static_cast<size_t>(n);
+    if (!WriteAllFd(sink->fd, data, bytes)) {
+        sink->ioError = true;
+        return 0;
     }
     sink->written += bytes;
     return bytes;

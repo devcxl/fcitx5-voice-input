@@ -1,7 +1,5 @@
 #include "archive_extract.h"
 
-#include <cerrno>
-#include <cstring>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -9,6 +7,8 @@
 #include <archive.h>
 #include <archive_entry.h>
 
+#include "fs_safe.h"
+#include "model_paths.h"
 #include "sha256.h"
 
 namespace fcitx::model_manager {
@@ -21,19 +21,13 @@ constexpr int kMaxEntries = 4096;
 /// 路径是否安全（不允许绝对路径、空组件、".."、"." 组件、反斜杠与 NUL）。
 bool IsSafeArchivePath(std::string_view path) {
     if (path.empty() || path.front() == '/') return false;
-    size_t start = 0;
-    while (start <= path.size()) {
-        const size_t slash = path.find('/', start);
-        const size_t end = slash == std::string_view::npos ? path.size() : slash;
-        const std::string_view component = path.substr(start, end - start);
+    for (const std::string_view component : SplitPathComponents(path)) {
         if (component.empty() || component == "." || component == "..") {
             return false;
         }
         for (char c : component) {
             if (c == '\\' || c == '\0') return false;
         }
-        if (slash == std::string_view::npos) break;
-        start = slash + 1;
     }
     return true;
 }
@@ -134,20 +128,6 @@ EntryMapping MapArchiveEntry(const ModelSpec& spec, std::string_view entryPath,
     out.kind = EntryKind::Wanted;
     out.relative = std::string(relative);
     return out;
-}
-
-bool WriteAll(int fd, const void* data, size_t len) {
-    const char* p = static_cast<const char*>(data);
-    size_t written = 0;
-    while (written < len) {
-        const ssize_t n = ::write(fd, p + written, len - written);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            return false;
-        }
-        written += static_cast<size_t>(n);
-    }
-    return true;
 }
 
 } // namespace
@@ -326,7 +306,7 @@ ExtractResult ExtractWhitelisted(const std::string& archivePath,
                 break;
             }
             hasher.Update(buffer.data(), static_cast<size_t>(n));
-            if (!WriteAll(fd, buffer.data(), static_cast<size_t>(n))) {
+            if (!WriteAllFd(fd, buffer.data(), static_cast<size_t>(n))) {
                 result.status = ExtractStatus::IoError;
                 result.detail = "写入目标文件失败: " + relative;
                 failed = true;

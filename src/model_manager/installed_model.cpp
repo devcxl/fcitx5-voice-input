@@ -1,12 +1,12 @@
 #include "installed_model.h"
 
-#include <cerrno>
-#include <cstring>
 #include <filesystem>
 #include <system_error>
 
 #include <fcntl.h>
 #include <unistd.h>
+
+#include <json/json.h>
 
 #include "fs_safe.h"
 #include "model_paths.h"
@@ -163,31 +163,38 @@ InstalledCheck CheckInstalledModel(const ModelSpec& spec,
 
 /// 写不可信 marker。仅供快速否定与人类排查；校验一律以清单为准。
 bool WriteInstallMarker(const ModelSpec& spec, const std::string& versionDir) {
-    std::string json;
-    json.reserve(512);
-    json += "{\n";
-    json += "  \"schema\": 1,\n";
-    json += "  \"trusted\": false,\n";
-    json += "  \"note\": \"informational only; verify against built-in catalog\",\n";
-    json += "  \"id\": \"" + std::string(spec.id) + "\",\n";
-    json += "  \"version\": \"" + std::string(spec.version) + "\",\n";
-    json += "  \"backendId\": \"" + std::string(spec.backendId) + "\",\n";
-    json += "  \"streaming\": " + std::string(spec.streaming ? "true" : "false") +
-            ",\n";
-    json += "  \"archiveSha256\": \"" + std::string(spec.archiveSha256Hex) +
-            "\",\n";
-    json += "  \"archiveSize\": " + std::to_string(spec.archiveSize) + ",\n";
-    json += "  \"files\": [\n";
+    Json::Value root(Json::objectValue);
+    root["schema"] = 1;
+    root["trusted"] = false;
+    root["note"] = "informational only; verify against built-in catalog";
+    root["id"] = spec.id;
+    root["version"] = spec.version;
+    root["backendId"] = spec.backendId;
+    root["streaming"] = spec.streaming;
+    root["archiveSha256"] = spec.archiveSha256Hex;
+    root["archiveSize"] = static_cast<Json::UInt64>(spec.archiveSize);
+
+    Json::Value files(Json::arrayValue);
     for (size_t i = 0; i < spec.fileCount; ++i) {
         const ModelFileSpec& f = spec.files[i];
-        json += "    {\"role\": \"" + std::string(f.role) +
-                "\", \"relativePath\": \"" + std::string(f.relativePath) +
-                "\", \"sha256\": \"" + std::string(f.sha256Hex) +
-                "\", \"size\": " + std::to_string(f.size) + "}";
-        if (i + 1 < spec.fileCount) json += ",";
-        json += "\n";
+        Json::Value entry(Json::objectValue);
+        entry["role"] = f.role;
+        entry["relativePath"] = f.relativePath;
+        entry["sha256"] = f.sha256Hex;
+        entry["size"] = static_cast<Json::UInt64>(f.size);
+        files.append(entry);
     }
-    json += "  ]\n}\n";
+    root["files"] = files;
+
+    Json::StreamWriterBuilder builder;
+    builder["indentation"] = "  ";
+    builder["emitUTF8"] = true;
+    std::string json = Json::writeString(builder, root);
+    // 与旧格式一致：文件以单个换行结尾（writeString 是否自带换行依实现而定）。
+    while (!json.empty() && (json.back() == '\n' || json.back() == '\r')) {
+        json.pop_back();
+    }
+    json.push_back('\n');
 
     const std::string marker = InstallMarkerPath(versionDir);
     const std::string temp = marker + ".tmp";
@@ -196,16 +203,10 @@ bool WriteInstallMarker(const ModelSpec& spec, const std::string& versionDir) {
                           0644);
     if (fd < 0) return false;
 
-    size_t offset = 0;
-    while (offset < json.size()) {
-        const ssize_t n = ::write(fd, json.data() + offset, json.size() - offset);
-        if (n < 0) {
-            if (errno == EINTR) continue;
-            ::close(fd);
-            ::unlink(temp.c_str());
-            return false;
-        }
-        offset += static_cast<size_t>(n);
+    if (!WriteAllFd(fd, json.data(), json.size())) {
+        ::close(fd);
+        ::unlink(temp.c_str());
+        return false;
     }
     const bool synced = ::fsync(fd) == 0;
     ::close(fd);

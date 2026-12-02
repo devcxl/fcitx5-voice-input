@@ -9,6 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "model_paths.h"
+
 #if defined(__linux__)
 #include <sys/syscall.h>
 #endif
@@ -42,6 +44,24 @@ std::string SanitizeLabel(const std::string& label) {
 
 } // namespace
 
+bool WriteAllFd(int fd, const void* data, size_t len) {
+    const char* p = static_cast<const char*>(data);
+    size_t written = 0;
+    while (written < len) {
+        const ssize_t n = ::write(fd, p + written, len - written);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) {
+            errno = EIO; // 无进展：按 I/O 失败处理，避免无界循环
+            return false;
+        }
+        written += static_cast<size_t>(n);
+    }
+    return true;
+}
+
 bool EnsureDir(const std::string& path, unsigned mode, std::string* err) {
     if (path.empty()) {
         if (err) *err = "目录路径为空";
@@ -51,22 +71,11 @@ bool EnsureDir(const std::string& path, unsigned mode, std::string* err) {
     // 逐级创建（与 create_directories 同语义），但只在**本次创建**的那一级
     // 设置权限：绝不对已存在的目录 chmod。
     std::string current;
-    size_t index = 0;
-    if (path.front() == '/') {
-        current = "/";
-        index = 1;
-    }
+    if (path.front() == '/') current = "/";
 
-    while (index <= path.size()) {
-        const size_t slash = path.find('/', index);
-        const size_t end = slash == std::string::npos ? path.size() : slash;
-        const std::string component = path.substr(index, end - index);
-        index = end + 1;
-
-        if (component.empty()) {
-            if (end == path.size()) break;
-            continue;
-        }
+    for (const std::string_view component : SplitPathComponents(path)) {
+        // 切分保留空组件；这里跳过（等价于折叠重复分隔符与忽略结尾 '/'）。
+        if (component.empty()) continue;
 
         if (!current.empty() && current.back() != '/') current.push_back('/');
         current += component;
@@ -124,20 +133,19 @@ bool EnsureDirUnder(const std::string& path, const std::string& trustedBase,
     // 受控段：**从 trustedBase 之下**逐级创建并检查，不再回看上层，
     // 因此上层的符号链接不会误伤；这一段内出现符号链接则拒绝。
     std::string current = trustedBase;
-    const std::string relative = path.substr(trustedBase.size() + 1);
-    size_t index = 0;
-    while (index <= relative.size()) {
-        const size_t slash = relative.find('/', index);
-        const size_t end = slash == std::string::npos ? relative.size() : slash;
-        const std::string component = relative.substr(index, end - index);
-        index = end + 1;
+    const std::string_view relative = std::string_view(path).substr(
+        trustedBase.size() + 1);
+    const auto components = SplitPathComponents(relative);
+    for (size_t i = 0; i < components.size(); ++i) {
+        const std::string_view component = components[i];
         if (component.empty()) {
-            if (end == relative.size()) break;
+            // 与逐段循环一致：结尾 '/' 产生的尾空组件被忽略。
+            if (i + 1 == components.size()) break;
             if (err) *err = "路径包含空组件: " + path;
             return false;
         }
         if (component == "." || component == "..") {
-            if (err) *err = "路径包含非法组件: " + component;
+            if (err) *err = "路径包含非法组件: " + std::string(component);
             return false;
         }
 
@@ -259,21 +267,12 @@ CopyStatus CopyFileBounded(const std::string& src, const std::string& dst,
             status = CopyStatus::SourceTooLarge;
             break;
         }
-        const char* p = buffer.data();
-        size_t written = 0;
-        while (written < static_cast<size_t>(n)) {
-            const ssize_t w = ::write(out, p + written,
-                                      static_cast<size_t>(n) - written);
-            if (w < 0) {
-                if (errno == EINTR) continue;
-                if (err) {
-                    *err = std::string("写入目标文件失败: ") +
-                           std::strerror(errno);
-                }
-                status = CopyStatus::IoError;
-                break;
+        if (!WriteAllFd(out, buffer.data(), static_cast<size_t>(n))) {
+            if (err) {
+                *err = std::string("写入目标文件失败: ") + std::strerror(errno);
             }
-            written += static_cast<size_t>(w);
+            status = CopyStatus::IoError;
+            break;
         }
     }
 
@@ -303,14 +302,17 @@ ChainStatus CheckDirChain(const std::string& base, const std::string& relative,
     if (base.empty() || relative.empty()) return ChainStatus::IoError;
 
     std::string current = base;
-    size_t index = 0;
-    while (index < relative.size()) {
-        const size_t slash = relative.find('/', index);
-        const size_t end = slash == std::string::npos ? relative.size() : slash;
-        const std::string component = relative.substr(index, end - index);
-        index = end + 1;
-        if (component.empty() || component == "." || component == "..") {
-            if (badComponent) *badComponent = component;
+    const auto components = SplitPathComponents(relative);
+    for (size_t i = 0; i < components.size(); ++i) {
+        const std::string_view component = components[i];
+        if (component.empty()) {
+            // 与逐段循环一致：结尾 '/' 产生的尾空组件被忽略。
+            if (i + 1 == components.size()) break;
+            if (badComponent) *badComponent = std::string(component);
+            return ChainStatus::IoError;
+        }
+        if (component == "." || component == "..") {
+            if (badComponent) *badComponent = std::string(component);
             return ChainStatus::IoError;
         }
 
@@ -365,23 +367,31 @@ OpenDirChainResult OpenDirChainNoFollow(const std::string& trustedBase,
     }
 
     std::string current = trustedBase;
-    size_t index = 0;
-    while (index < relative.size()) {
-        const size_t slash = relative.find('/', index);
-        const size_t end = slash == std::string::npos ? relative.size() : slash;
-        const std::string component = relative.substr(index, end - index);
-        index = end + 1;
-        if (component.empty() || component == "." || component == "..") {
+    const auto components = SplitPathComponents(relative);
+    for (size_t i = 0; i < components.size(); ++i) {
+        const std::string_view component = components[i];
+        if (component.empty()) {
+            // 与逐段循环一致：结尾 '/' 产生的尾空组件被忽略；
+            // 其余空组件仍是非法输入。
+            if (i + 1 == components.size()) break;
             ::close(fd);
             result.status = ChainStatus::IoError;
-            result.badComponent = component;
+            result.badComponent = std::string(component);
+            return result;
+        }
+        if (component == "." || component == "..") {
+            ::close(fd);
+            result.status = ChainStatus::IoError;
+            result.badComponent = std::string(component);
             return result;
         }
 
-        current += "/" + component;
+        current += '/';
+        current += component;
         // O_NOFOLLOW + O_DIRECTORY：该级是符号链接或不是目录时直接失败，
         // 因此 rename 不可能被导向受控目录之外。
-        const int next = ::openat(fd, component.c_str(),
+        const std::string componentName(component);
+        const int next = ::openat(fd, componentName.c_str(),
                                   O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         const int openErrno = errno;
         ::close(fd);

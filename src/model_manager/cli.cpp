@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include <json/json.h>
+
 #include "install_events.h"
 #include "installed_model.h"
 #include "model_catalog.h"
@@ -88,14 +90,25 @@ void PrintUsage(std::FILE* out) {
 void EmitModelList() {
     size_t count = 0;
     const ModelSpec* specs = ListModelSpecs(&count);
+    Json::StreamWriterBuilder builder;
+    builder["indentation"] = "";
+    builder["emitUTF8"] = true;
     for (size_t i = 0; i < count; ++i) {
         const ModelSpec& s = specs[i];
-        std::printf(
-            "{\"event\":\"model\",\"model\":\"%s\",\"version\":\"%s\","
-            "\"backend\":\"%s\",\"streaming\":%s,\"archiveSize\":%llu,"
-            "\"files\":%zu}\n",
-            s.id, s.version, s.backendId, s.streaming ? "true" : "false",
-            static_cast<unsigned long long>(s.archiveSize), s.fileCount);
+        Json::Value root(Json::objectValue);
+        root["event"] = "model";
+        root["model"] = s.id;
+        root["version"] = s.version;
+        root["backend"] = s.backendId;
+        root["streaming"] = s.streaming;
+        root["archiveSize"] = static_cast<Json::UInt64>(s.archiveSize);
+        root["files"] = static_cast<Json::UInt64>(s.fileCount);
+        std::string line = Json::writeString(builder, root);
+        // 每个模型恰好一行（writeString 是否自带换行依实现而定）。
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) {
+            line.pop_back();
+        }
+        std::printf("%s\n", line.c_str());
     }
     std::fflush(stdout);
 }
