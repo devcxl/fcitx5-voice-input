@@ -21,7 +21,7 @@ Fcitx5 进程 (voice-input-addon.so)
 ├── [主线] 输入法激活/停用、状态显示、上屏（EventDispatcher 轮询结果）
 ├── [音频线] PulseAudio 优先 → PipeWire fallback → AudioFrame → FrameQueue
 ├── [VAD线] 消费 FrameQueue → Silero ONNX VAD → SpeechEvent (Begin/Audio/End/Cancel) → SpeechEventQueue
-└── [ASR线] AsrDispatcherLoop 消费 SpeechEventQueue → 创建 AsrSession（OpenAI/Volcengine/Mistral/Sherpa 本地）→ ResultCoordinator → ResultQueue → 回调主线程
+└── [ASR线] AsrDispatcherLoop 消费 SpeechEventQueue → 创建 AsrSession（OpenAI/DeepSeek/Volcengine/Mistral/Sherpa 本地）→ ResultCoordinator → ResultQueue → 回调主线程
 ```
 
 没有 daemon、没有 D-Bus、没有 CLI 二进制、没有 Qt GUI。
@@ -92,6 +92,7 @@ ASR 推理是 CPU/网络密集型操作，在**同一进程的另一个线程**�
 │  │  │       ASR Dispatcher 线程 + 会话 worker       │     │   │
 │  │  │  ├── 消费 SpeechEventQueue → 创建 AsrSession │     │   │
 │  │  │  ├── OpenAI (whisper/chat/realtime)          │     │   │
+│  │  │  ├── DeepSeek ASR (multipart WAV)            │     │   │
 │  │  │  ├── Volcengine Doubao / Mistral Realtime    │     │   │
 │  │  │  ├── Sherpa-ONNX 本地流式 / X-ASR 离线         │     │   │
 │  │  │  ├── SessionReaper 超时回收                  │     │   │
@@ -109,6 +110,7 @@ ASR 推理是 CPU/网络密集型操作，在**同一进程的另一个线程**�
 │  │           fcitx5-configtool 配置界面                  │   │
 │  │  ├── Active Backend: [openai ▼]                       │   │
 │  │  ├── OpenAI: BaseUrl / Key / Model / ApiMode          │   │
+│  │  ├── DeepSeek: BaseUrl / Key / AutoCommit             │   │
 │  │  ├── Volcengine: Endpoint / Auth / Key / Resource     │   │
 │  │  ├── Mistral: BaseUrl / Key / Model / CommitInterval  │   │
 │  │  ├── Sherpa-ONNX: Model Manager / Threads / Hotwords    │   │

@@ -178,6 +178,7 @@ VADWorker                                         ▼
 |---|---|---|---|---|
 | `openai`（whisper） | HTTP multipart WAV | `End()` 时起线程 | 无 | 请求返回一条 final |
 | `openai`（chat） | HTTP JSON + base64 | `End()` 时起线程 | 无 | 一条 final |
+| `deepseek` | HTTP multipart WAV | `End()` 时起线程 | 无 | 请求返回一条 final |
 | `openai`（realtime） | WebSocket | `StartWorker()` 建连 | delta → `isFinal=false` | `completed` → final |
 | `volcengine` | WebSocket 二进制（gzip） | `StartWorker()` 建连 | `utterances` 增量 | `isFinal` 事件 → final |
 | `mistral` | WebSocket | `StartWorker()` 建连 | 增量文本 | flush/End → final |
@@ -275,7 +276,7 @@ OnAsrResult(text)
                     └── false：保留为 preedit
 ```
 
-`autoCommit` 按当前后端读取：`openai` / `sherpa_onnx` / `sherpa_offline` 各有子配置；其余后端沿用默认值。任意按键会把 pending preedit 提交（`keyEvent`）。
+`autoCommit` 按当前后端读取：`openai` / `deepseek` / `sherpa_onnx` / `sherpa_offline` 各有子配置；其余后端沿用默认值。任意按键会把 pending preedit 提交（`keyEvent`）。
 
 ---
 
