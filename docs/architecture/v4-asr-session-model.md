@@ -233,13 +233,14 @@ SessionReaper 线程
 | 后端 | 参数 | 现状 |
 |------|------|------|
 | OpenAI whisper/chat | `CURLOPT_TIMEOUT=30s`, `CONNECTTIMEOUT=10s` | 单次 HTTP 请求最长 30s；**可能超过** `SessionReaper` 的 `JoinWithTimeout(15s)` 预算，超出后由回收线程 detach（现状，本文不收敛） |
+| DeepSeek | `CURLOPT_TIMEOUT=30s`, `CONNECTTIMEOUT=10s` | 单次 HTTP 请求最长 30s；与 OpenAI 上传同样**可能超过** `SessionReaper` 的 `JoinWithTimeout(15s)` 预算，超出后由回收线程 detach（现状） |
 | OpenAI Realtime | `CONNECTTIMEOUT=10s`, `CURLOPT_TIMEOUT=15s`；WS 发送单次预算 10s、`End` 总预算 8s | 建连 15s 内失败退出；`End()` 在 8s 预算内交出兜底 final |
 | Volcengine | `CONNECTTIMEOUT=10s`, `CURLOPT_TIMEOUT=15s`；recv 轮询切片 20ms（End 路径 50ms） | 线程 15s 内退出 |
 | Mistral | `CONNECTTIMEOUT=10s`, `CURLOPT_TIMEOUT=15s`；WS 发送/收尾同 `WsDeadline` 预算 | 线程 15s 内退出 |
 | LLM 后处理 | `CURLOPT_TIMEOUT=30s`, `CONNECTTIMEOUT=10s` | 超时后兜底提交原始文本 |
 | Cancel | 主动 `curl_easy_cleanup` + close socket | 不再阻塞在 recv |
 
-> 上表是**现状值**，不是「网络请求 10s 内结束」的设计目标：OpenAI 上传/chat 的 30s 上界大于 reaper 的 15s join 预算，两者是否需要收敛由后续任务单独判断。
+> 上表是**现状值**，不是「网络请求 10s 内结束」的设计目标：OpenAI 上传/chat 与 DeepSeek 的 30s 上界大于 reaper 的 15s join 预算，两者是否需要收敛由后续任务单独判断。
 
 ### 线程上限
 
