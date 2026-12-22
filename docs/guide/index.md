@@ -36,7 +36,7 @@
 | 模块组件 | 技术方案 | 特性与优势 |
 |---|---|---|
 | **插件架构** | Fcitx5 C++20 Addon | 纯共享库无守护进程，常驻 Fcitx5 进程内低开销运行 |
-| **音频采集** | PulseAudio + PipeWire | `dlopen` 延迟绑定，支持优先捕获硬件麦克风 |
+| **音频采集** | PulseAudio + PipeWire | `dlopen` 延迟绑定；录音设备路由由系统默认输入与音频管理器按应用偏好决定，插件不枚举、不筛选设备 |
 | **语音分段** | Silero ONNX Runtime | 16kHz mono int16，512 采样点/窗口（32ms）极速低开销推理 |
 | **管道架构** | 多线程安全队列 (SPSC/MPSC) | Capture → VAD → ASR Dispatcher → Session Reaper → EventDispatcher |
 | **网络通讯** | libcurl (HTTP / WebSocket) | 支持多路并发会话管理与乱序汇聚按序上屏 |
