@@ -148,9 +148,10 @@ ARCHITECTURE.md 已同步至 v4 会话模型。本地 ASR（`sherpa_onnx` 本地
 
 GitHub Actions（详见 `.github/workflows/` 与 `.github/actions/build/distro/*.sh`）：
 
-- `ci.yml`：PR/push 触发。**6 发行版容器矩阵**（ubuntu-24.04 / ubuntu-26.04 /
-  debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），每发行版在原生容器内构建原生包（DEB/RPM）；另含 `verify`（链接校验 `nm`/`readelf`/`dlopen` smoke + Ubuntu 24.04 `ctest`）、`build-no-pipewire` 回归防护与独立 `tests` job。
-- `release.yml`：tag `v*` 触发。复用同一构建矩阵，`softprops/action-gh-release`
+- `build-matrix.yml`：可复用工作流（`workflow_call`），定义 **6 发行版容器矩阵**（ubuntu-24.04 / ubuntu-26.04 /
+  debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），每发行版在原生容器内构建原生包（DEB/RPM）；并含 `verify`（链接校验 `nm`/`readelf`/`dlopen` smoke + Ubuntu 24.04 `ctest`）。
+- `ci.yml`：PR/push 触发。通过 `uses` 调用 `build-matrix.yml`，另含 `build-no-pipewire` 回归防护与独立 `tests` job。
+- `release.yml`：tag `v*`（及手动 `workflow_dispatch`）触发。通过 `uses` 复用 `build-matrix.yml`，`softprops/action-gh-release`
   v3 生成 draft release（含全部发行版 DEB/RPM 产物）。
 - onnxruntime 双策略：`system`（发行版系统包，DEB 开 dpkg-shlibdeps 自动依赖，
   RPM 由 rpmbuild 自动依赖）或 `download`（官方 NuGet 包 `Microsoft.ML.OnnxRuntime` 1.28.0，含 SHA-256 校验与缓存加速）。
