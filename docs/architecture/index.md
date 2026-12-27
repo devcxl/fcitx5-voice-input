@@ -144,8 +144,8 @@ engine / config / capture / VAD / pipeline / ASR 与线程安全队列的接口�
 | `模型加载失败，继续使用原模型` | 同一本地后端热重载失败但旧引擎仍可继续服务 |
 | `语音识别失败` | 该段以 `isError` 终态返回（空结果 / 传输失败）；激活时 pipeline 未能启动；无旧引擎的本地模型加载失败 |
 
-- 没有独立的识别进度状态：ASR 推理期间状态保持 `正在录音中...`，直到该段结果返回。
-- 流式后端的增量 partial 会把已识别文本写进状态区；终态文本走 `commitString()` 直接上屏，随后状态回到 `语音输入就绪`，不把终态识别文本留作状态。
+- 没有独立的识别进度状态：VAD 判定说话结束后状态即回到 `语音输入就绪`；ASR 推理期间不会显示专门的识别中状态，结果返回前状态停留在 `语音输入就绪`（启用 LLM 时最终结果到达后进入 `修正中...`）。
+- 流式后端的增量 partial 会把已识别文本写进状态区；终态文本在 `AutoCommit=true`（或后端无该选项）时经 `commitString()` 直接上屏并回到 `语音输入就绪`；`AutoCommit=false` 时终态保留为 preedit、状态区显示识别文本，任意按键才由 `keyEvent()` 提交并恢复 `语音输入就绪`（见 [runtime-call-sequence.md](runtime-call-sequence.md)）。
 - 状态更新统一经 `SetStatus()`：`eventDispatcher_.schedule()` 到主线程，校验 generation 后对 `activeIc_` 调用 `updateUserInterface(UserInterfaceComponent::StatusArea)`。
 
 ### 输入法激活与录音流生命周期
@@ -253,7 +253,7 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
 | Volcengine 服务端错误 | 日志打印响应中的 `message` 和 `X-Tt-Logid` |
 | WS 事件消息跨 TCP 分片 | `WsFrameReceiver` 跨 `CURLE_AGAIN` 保留已收前缀，消息边界到齐后才解析（不丢 delta/completed） |
 | WS 单条消息超过 16MB | 整条丢弃（`Skipped`），在消息边界恢复解析；不当作传输错误，不触发重连 |
-| Realtime/豆包已知事件字段类型错误或 worker 异常 | 固定协议/线程错误通知 + 一次空 final；释放资源并完成 worker，不让 C++ 异常越过线程入口；正常 Realtime `error` 不改变 commit 追踪 |
+| Realtime/豆包/Mistral 已知事件字段类型错误或 worker 异常 | 固定协议/线程错误通知 + 一次空 final；释放资源并完成 worker，不让 C++ 异常越过线程入口；正常 Realtime `error` 不改变 commit 追踪；Mistral 由独立 `mistral_protocol` 校验，协议非法为空 final、不提交之前 partial、不重试（ADR-0006） |
 | OpenAI realtime / Mistral WS 断线 | 自动重连（保持同一 sessionId），周期 commit/flush 兜底；`End()` 后不再重连，改以已累积文本兜底 final |
 | 上游不读 socket（发送持续 `CURLE_AGAIN`） | `SendWsMessage` 按单次预算（默认 10s）失败；`End` 路径受 `WsEndBudget`（默认 8s）约束，预算内交出兜底 final，不会拖到 `JoinWithTimeout(15s)` 超时 |
 | 发送超时 / 上游卡死 | 日志打印待发字节数与预算；调用方走重连（仅非 End 路径）或兜底终态 |
@@ -405,8 +405,9 @@ fcitx5-voice-input/
 ├── data/                        # 图标 + 输入法注册文件
 ├── scripts/                     # 构建/安装/热词导出辅助脚本
 ├── .github/workflows/
-│   ├── ci.yml                   # PR/push：6 发行版矩阵 + 链接校验 + build-no-pipewire
-│   ├── release.yml              # tag v*：draft release（DEB/RPM 产物）
+│   ├── build-matrix.yml         # workflow_call：6 发行版矩阵 + verify（链接校验），ci/release 复用
+│   ├── ci.yml                   # PR/push：调用 build-matrix.yml + tests + build-no-pipewire
+│   ├── release.yml              # tag v*：调用 build-matrix.yml + draft release（DEB/RPM 产物）
 │   └── docs-deploy.yml          # GitHub Pages 文档站部署
 ```
 

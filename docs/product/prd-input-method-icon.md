@@ -7,7 +7,7 @@ Issue: [#5](https://github.com/devcxl/fcitx5-voice-input/issues/5)
 fcitx5-voice-input addon 缺少输入法图标，在 fcitx5 输入法列表中显示为空白/默认图标，
 用户体验差且不易发现。
 
-社区用户贡献了 SVG/PNG 图标和 `voiceinput.conf` 配置文件，需要集成到项目中。
+社区用户贡献的 SVG/PNG 图标和 `voiceinput.conf` 配置文件已集成到项目中。
 
 ## 用户故事
 
@@ -18,8 +18,9 @@ fcitx5-voice-input addon 缺少输入法图标，在 fcitx5 输入法列表中�
 ## 验收标准
 
 1. `cmake --install` 后，`fcitx_voiceinput.svg` 安装到 `/usr/share/icons/hicolor/scalable/apps/`
-2. `cmake --install` 后，`voiceinput.conf` 安装到 `/usr/share/fcitx5/inputmethod/`
-3. 重启 fcitx5 后，输入法列表中 Voice Input 显示麦克风图标
+2. `cmake --install` 后，`16x16`、`22x22`、`24x24`、`32x32`、`48x48` PNG 图标安装到 `/usr/share/icons/hicolor/<size>/apps/`，供 classicui 的 GTK 图标主题查找使用（#8）
+3. `cmake --install` 后，`voiceinput.conf` 安装到 `/usr/share/fcitx5/inputmethod/`
+4. 重启 fcitx5 后，输入法列表中 Voice Input 显示麦克风图标
 
 ## 技术方案概要
 
@@ -35,7 +36,7 @@ fcitx5-voice-input addon 缺少输入法图标，在 fcitx5 输入法列表中�
 
 ## 排除范围（Out of Scope）
 
-- 多尺寸 PNG 图标渲染（SVG 已覆盖所有尺寸）
+- `64x64`、`128x128` 等大尺寸 PNG 图标（仅保留 `16`–`48` 小尺寸 PNG 用于 classicui 兼容，见 #8）
 - `gtk-update-icon-cache` 自动刷新（由包管理器钩子处理）
 - 图标主题支持深色模式变体
 

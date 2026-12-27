@@ -22,6 +22,19 @@ $RUN dnf install -y \
 # dbus-daemon 提供 dbus-run-session（model_gui_poll_test 用），tests job 需要。
 $RUN dnf install -y qt6-qtbase-devel fcitx5-qt-devel dbus-daemon
 
+# Fedora updates 仓库偶发 fcitx5-qt 部分包版本不同步：例如 fcitx5-qt-devel 5.1.17
+# 依赖精确 qt6-qtbase=6.11.2 而仓库只有 6.11.3，dnf 会混装 5.1.17 devel 与
+# 5.1.13 的 libfcitx5qt6widgets，导致 CMake imported target 指向不存在的 .so。
+# 检测到版本不一致时，回退到 fedora 基础仓库中自洽的整套版本。
+fcitx_qt_devel_ver="$($RUN rpm -q --qf '%{VERSION}' fcitx5-qt-devel)"
+fcitx_qt_widgets_ver="$($RUN rpm -q --qf '%{VERSION}' fcitx5-qt-libfcitx5qt6widgets)"
+if [ "$fcitx_qt_devel_ver" != "$fcitx_qt_widgets_ver" ]; then
+    echo "fcitx5-qt versions out of sync (devel=$fcitx_qt_devel_ver widgets=$fcitx_qt_widgets_ver), falling back to fedora release repo" >&2
+    $RUN dnf distro-sync -y --repo=fedora \
+        fcitx5-qt-devel fcitx5-qt6 fcitx5-qt-libfcitx5qt6widgets \
+        qt6-qtbase-devel qt6-qtbase
+fi
+
 # 注意：Fedora 的 onnxruntime 分包子包——onnxruntime（运行时）+
 # onnxruntime-devel（头文件/libonnxruntime.so symlink）
 if [ "${ONNX_STRATEGY:-download}" = "system" ]; then

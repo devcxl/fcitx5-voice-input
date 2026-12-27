@@ -125,8 +125,9 @@ tests/                     # 单元/集成/协议测试（BUILD_TESTS=ON）
 
 ## CI 与发布
 
-- **`ci.yml`**：PR/push 触发，6 发行版容器矩阵（ubuntu 24.04/26.04、debian 12/13、fedora、opensuse）构建原生包（DEB/RPM），另含链接校验与 build-no-pipewire 回归防护。
-- **`release.yml`**：打 `v*` tag 触发，生成 draft release（全部发行版 DEB/RPM 产物）。
+- **`build-matrix.yml`**：可复用工作流（`workflow_call`），定义 6 发行版容器矩阵（ubuntu 24.04/26.04、debian 12/13、fedora、opensuse）原生包（DEB/RPM）构建与 `verify` 链接校验/硬化加载校验。
+- **`ci.yml`**：PR/push 触发，通过 `uses` 调用 `build-matrix.yml`，另含独立 `tests` job 与 `build-no-pipewire` 回归防护。
+- **`release.yml`**：打 `v*` tag（及手动 `workflow_dispatch`）触发，复用 `build-matrix.yml` 并生成 draft release（全部发行版 DEB/RPM 产物）。
 - **AUR 包**：[aur.archlinux.org/packages/fcitx5-voice-input](https://aur.archlinux.org/packages/fcitx5-voice-input)，在仓库外部单独维护，不随 CI/Release 构建。
 - **`docs-deploy.yml`**：`docs/` 变更推送主分支后自动构建并部署 GitHub Pages 文档站。
 - onnxruntime 双策略：`system`（发行版系统包）或 `download`（官方 NuGet 包 `Microsoft.ML.OnnxRuntime` 1.28.0，含 SHA-256 校验与缓存）。
