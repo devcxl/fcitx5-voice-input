@@ -37,6 +37,9 @@ public:
     void SetResultCallback(ResultCallback cb);
     void SetVadStatusCallback(VADWorker::VadStatusCallback cb);
     void SetGeneration(uint64_t gen) { generation_.store(gen); }
+    /// 运行中轮换代次（后端热切换）：同步分发循环与 ResultCoordinator 的代次，
+    /// 丢弃旧引擎在途结果，避免新会话因代次不一致被静默丢弃。
+    void RotateGeneration(uint64_t gen);
 
     void Start();
     // Stop recognition and discard audio, but keep the routable capture stream.

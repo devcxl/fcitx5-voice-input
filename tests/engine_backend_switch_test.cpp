@@ -40,6 +40,7 @@ namespace {
 struct PipelineBoundary {
     int starts = 0;
     std::vector<std::string> installs;  // "<null>" 表示清空引擎
+    std::vector<uint64_t> rotations;
     bool engineInstalled = false;
     bool capturing = false;
 };
@@ -133,6 +134,10 @@ void fcitx::Pipeline::SetVadStatusCallback(VADWorker::VadStatusCallback) {}
 void fcitx::Pipeline::SetAsrEngine(std::unique_ptr<fcitx::AsrEngine> engine) {
     boundary.engineInstalled = engine != nullptr;
     boundary.installs.push_back(engine ? engine->Name() : "<null>");
+}
+void fcitx::Pipeline::RotateGeneration(uint64_t generation) {
+    boundary.rotations.push_back(generation);
+    generation_.store(generation);
 }
 
 int main(int argc, char** argv) {
@@ -281,6 +286,33 @@ int main(int argc, char** argv) {
                 return;
             }
             std::printf("PASS: inactive model notification is a no-op\n");
+            finish(0);
+        });
+        instance.eventLoop().exec();
+        return rc;
+    }
+
+    if (scenario == "local-switch-rotation") {
+        if (!boundary.rotations.empty()) {
+            return 1 + std::fprintf(stderr,
+                                    "FAIL: rotation happened before switch\n");
+        }
+        at(10, [&] {
+            fcitx::RawConfig local;
+            local.setValueByPath("ActiveBackend", "sherpa_offline");
+            engine->setConfig(local);
+        });
+        at(250, [&] {
+            if (boundary.installs.empty() || boundary.installs.back() != "<null>") {
+                fail("local switch did not drop the old engine");
+                return;
+            }
+            if (boundary.rotations.empty() ||
+                boundary.rotations.front() != 2) {
+                fail("active local switch did not rotate pipeline generation");
+                return;
+            }
+            std::printf("PASS: active local switch rotates pipeline generation\n");
             finish(0);
         });
         instance.eventLoop().exec();

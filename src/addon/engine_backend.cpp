@@ -338,7 +338,7 @@ void VoiceInputEngine::RotateAsrGeneration() {
     if (!activeIc_.get() || sessionGeneration_.load() == 0) return;
     const uint64_t generation = activeGeneration_.fetch_add(1) + 1;
     sessionGeneration_.store(generation);
-    pipeline_->SetGeneration(generation);
+    pipeline_->RotateGeneration(generation);
     FCITX_INFO() << "[voice-input] ASR generation rotated: gen=" << generation;
 }
 

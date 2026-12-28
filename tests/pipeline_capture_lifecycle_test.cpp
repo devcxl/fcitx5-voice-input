@@ -118,6 +118,9 @@ struct RecognitionLog {
     }
 };
 
+// >0 时 VAD 夹具以固定帧数切分 utterance（用于运行中轮换 generation 的回归）。
+std::atomic<int> g_vadUtteranceFrames{0};
+
 class TestSession final : public fcitx::AsrSession {
 public:
     TestSession(uint64_t id, RecognitionLog& log) : log_(log) {
@@ -130,7 +133,10 @@ public:
         }
     }
     void StartWorker() override {}
-    void End() override { state_->finished = true; }
+    void End() override {
+        state_->finished = true;
+        if (resultCb_) resultCb_("final", true, state_->sessionId);
+    }
     void JoinWithTimeout(std::chrono::milliseconds) override {}
     void Cancel() override {
         if (!state_->cancelled.exchange(true)) ++log_.cancellations;
@@ -147,6 +153,7 @@ public:
     const char* Name() const override { return "test-recognizer"; }
     fcitx::AsrSessionStart StartSession() override {
         auto session = std::make_shared<TestSession>(NextSessionId(), log_);
+        session->SetResultCallback(resultCb_);
         std::lock_guard<std::mutex> lock(sessionsMutex_);
         sessions_[session->GetState()->sessionId] = session;
         ++log_.sessions;
@@ -216,6 +223,7 @@ void fcitx::VADWorker::Start() {
     running_ = true;
     thread_ = std::make_unique<std::thread>([this] {
         bool started = false;
+        int utteranceFrames = 0;
         while (running_) {
             AudioFrame frame;
             if (!frameQueue_->TryPop(frame)) {
@@ -227,11 +235,20 @@ void fcitx::VADWorker::Start() {
                 begin.type = SpeechEventType::Begin;
                 speechEventQueue_->Push(std::move(begin));
                 started = true;
+                utteranceFrames = 0;
             }
             SpeechEvent audio;
             audio.type = SpeechEventType::Audio;
             audio.pcm.assign(frame.pcm.begin(), frame.pcm.end());
             speechEventQueue_->Push(std::move(audio));
+            ++utteranceFrames;
+            const int repeatFrames = g_vadUtteranceFrames.load();
+            if (repeatFrames > 0 && utteranceFrames >= repeatFrames) {
+                SpeechEvent end;
+                end.type = SpeechEventType::End;
+                speechEventQueue_->Push(std::move(end));
+                started = false;
+            }
         }
     });
 }
@@ -348,8 +365,51 @@ int main() {
         }
         VerifyDebugLog(debugLog);
 
+        // 运行中轮换 generation（issue #122）：旧引擎摘除并轮换代次后，
+        // 新代次会话的结果必须被 ResultCoordinator 接受并进入结果队列。
+        {
+            LogFileCapture capture("pipeline-rotation");
+            capture.Begin(false);
+            fakepulse_reset();
+            fakepulse_set_read_sample_value(5555);
+            RecognitionLog log;
+            g_vadUtteranceFrames.store(8);
+            {
+                fcitx::Pipeline pipeline;
+                pipeline.Init(fcitx::VoiceInputConfig{});
+                pipeline.SetAsrEngine(std::make_unique<TestEngine>(log));
+                pipeline.SetGeneration(1);
+                pipeline.Start();
+                auto& queue = pipeline.ResultQueue();
+                fcitx::AsrResult result;
+                Require(WaitFor([&] { return queue.TryPop(result); }),
+                        "initial utterance result did not arrive");
+                Require(result.generation == 1, "initial result generation mismatch");
+
+                // 模拟 DropAsrEngine + RotateAsrGeneration：摘除旧引擎、轮换代次、
+                // 换上新引擎；pipeline 保持运行，不经过 Pause/Start。
+                pipeline.SetAsrEngine(nullptr);
+                pipeline.RotateGeneration(42);
+                pipeline.SetAsrEngine(std::make_unique<TestEngine>(log));
+                fcitx::AsrResult rotated;
+                Require(WaitFor([&] {
+                            while (queue.TryPop(rotated)) {
+                                if (rotated.generation == 42) return true;
+                            }
+                            return false;
+                        }),
+                        "new generation result was dropped after rotation");
+                Require(rotated.text == "final", "rotated result text mismatch");
+                pipeline.Stop();
+            }
+            g_vadUtteranceFrames.store(0);
+            Require(fakepulse_protocol_violations() == 0,
+                    "libpulse thread/lock contract violated during rotation");
+        }
+
         std::cout << "PASS: focus pause retains capture without recognition or replay; "
-                     "stage timing logs are DEBUG-only and ordered\n";
+                     "stage timing logs are DEBUG-only and ordered; generation rotation "
+                     "accepts new-generation results\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

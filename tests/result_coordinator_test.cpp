@@ -95,6 +95,31 @@ bool TestLlmWithoutCompletionFallsBackToTerminalRawText() {
     return true;
 }
 
+bool TestRotateGenerationDiscardsOldSessionsAndAcceptsNew() {
+    auto coordinator = std::make_shared<ResultCoordinator>();
+    coordinator->Start(1, 1);
+    Register(*coordinator, 1);
+    coordinator->HandleAsrResult("old partial", false, 1);
+    coordinator->SkipAllSessions();
+    coordinator->RotateGeneration(2, 2);
+
+    coordinator->HandleAsrResult("old late", true, 1);
+    coordinator->RegisterSession(2, {2, 2});
+    coordinator->HandleAsrResult("new", true, 2);
+
+    AsrResult result;
+    if (!Check(coordinator->ResultQueue().TryPop(result),
+               "new generation result must be delivered after rotation") ||
+        !Check(result.text == "new", "only new generation text may be delivered") ||
+        !Check(result.generation == 2 && result.utteranceId == 2,
+               "rotated result must carry the new generation and utterance id") ||
+        !Check(!coordinator->ResultQueue().TryPop(result),
+               "old generation partial/late results must be discarded")) {
+        return false;
+    }
+    return true;
+}
+
 bool TestCloseWaitsForEnteredNotification() {
     auto coordinator = std::make_shared<ResultCoordinator>();
     coordinator->Start(1, 1);
@@ -145,6 +170,7 @@ int main() {
     return TestMoreThan128TerminalResultsAreRetained() &&
                    TestSkippedSessionRejectsLateCallback() &&
                    TestLlmWithoutCompletionFallsBackToTerminalRawText() &&
+                   TestRotateGenerationDiscardsOldSessionsAndAcceptsNew() &&
                    TestCloseWaitsForEnteredNotification()
                ? 0
                : 1;

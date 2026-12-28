@@ -122,6 +122,13 @@ void Pipeline::SetVadStatusCallback(VADWorker::VadStatusCallback cb) {
     vadWorker_->SetVadStatusCallback(std::move(cb));
 }
 
+void Pipeline::RotateGeneration(uint64_t gen) {
+    // 与 dispatcher 的 Begin 互斥：保证新会话不会在代次切换的中途注册。
+    std::lock_guard<std::mutex> lock(engineMutex_);
+    generation_.store(gen);
+    results_->RotateGeneration(utteranceCounter_.load() + 1, gen);
+}
+
 void Pipeline::Start() {
     const auto start = Clock::now();
     FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.start event=begin";
