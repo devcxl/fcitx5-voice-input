@@ -281,6 +281,53 @@ while true; do sleep 0.05; done
     }
 }
 
+void TestCloseWithMultilineResultNotifies(const QString &dir) {
+    const auto script = WriteScript(
+        dir, QStringLiteral("multiline-on-close.sh"),
+        R"(trap 'printf "%s\n%s\n" "{\"event\":\"start\"}" "{\"event\":\"result\",\"ok\":true,\"published\":true,\"cancelled\":true,\"error\":\"none\",\"detail\":\"已发布\"}"; exit 0' TERM
+echo '{"event":"start"}'
+while true; do sleep 0.05; done
+)");
+    ModelManagerWidget widget(ModelKind::Offline, nullptr, script);
+
+    QStringList notified;
+    QObject::connect(&widget, &fcitx::FcitxQtConfigUIWidget::saveSubConfig,
+                     &widget, [&notified](const QString &path) {
+                         notified.append(path);
+                     });
+
+    auto *download =
+        widget.findChild<QPushButton *>(QStringLiteral("downloadButton"));
+    if (!download) {
+        Check(false, "multiline-close: download button exists");
+        return;
+    }
+
+    QEventLoop started;
+    QTimer guard;
+    guard.setSingleShot(true);
+    guard.start(5000);
+    QObject::connect(&guard, &QTimer::timeout, &started, &QEventLoop::quit);
+    download->click();
+    QTimer::singleShot(400, &started, &QEventLoop::quit);
+    started.exec();
+    guard.stop();
+
+    // 关窗：aboutToQuit 内 cancelAndWait 阻塞收尾，剩余 stdout 为多行 JSONL。
+    QMetaObject::invokeMethod(QCoreApplication::instance(), "aboutToQuit",
+                              Qt::DirectConnection);
+
+    Check(notified.size() == 1,
+          QStringLiteral("multiline-close: notified once (got %1)")
+              .arg(notified.size()));
+    if (!notified.isEmpty()) {
+        Check(notified.first() ==
+                  QStringLiteral(
+                      "fcitx://config/addon/voiceinput/model/offline"),
+              "multiline-close: notification uri");
+    }
+}
+
 void TestDestroyCancelsInstaller(const QString &dir) {
     const auto pidFile = QDir(dir).filePath(QStringLiteral("installer.pid"));
     const auto script = WriteScript(
@@ -349,6 +396,7 @@ exit 0
     TestModelMetaMissing(dir);
     TestPublishedWinsOverCancelled(dir);
     TestCloseAfterPublishNotifies(dir);
+    TestCloseWithMultilineResultNotifies(dir);
     TestDestroyCancelsInstaller(dir);
 }
 

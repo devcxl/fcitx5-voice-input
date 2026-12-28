@@ -13,7 +13,9 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcess>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #include <cstdlib>
@@ -316,6 +318,80 @@ while true; do sleep 0.05; done
     Check(runner.lastResult().ok, "publish-cancel: ok preserved");
 }
 
+struct ExposedInstallerRunner : InstallerRunner {
+    using InstallerRunner::InstallerRunner;
+    void freezeProcessSignals() { process()->blockSignals(true); }
+    bool waitProcessFinished() { return process()->waitForFinished(2000); }
+    void finishNow(int exitCode, int exitStatus) {
+        finishRun(exitCode, exitStatus, true);
+    }
+};
+
+void TestNormalExitMultilineResultAtFinish() {
+    QTemporaryDir dir;
+    // 退出前一次性输出多行 JSONL，且主线程未运行事件循环：
+    // 收尾时剩余 stdout 缓冲区包含 start 与 result 两行。
+    const auto script = WriteScript(
+        dir.path(), QStringLiteral("multiline-normal.sh"),
+        R"(printf '%s\n%s\n' '{"event":"start","model":"offline-x-asr"}' '{"event":"result","ok":true,"published":true,"cancelled":false,"error":"none","detail":"安装完成","versionDir":"/tmp/multi"}'
+exit 0
+)");
+    ExposedInstallerRunner runner(script);
+    RunOutcome outcome;
+    QObject::connect(&runner, &InstallerRunner::installerEvent, &runner,
+                     [&outcome](const InstallerEvent &e) {
+                         outcome.events.append(e);
+                     });
+    QObject::connect(&runner, &InstallerRunner::finished, &runner,
+                     [&outcome](const InstallerRunner::Result &r) {
+                         outcome.finished = true;
+                         outcome.result = r;
+                     });
+
+    QString error;
+    Check(runner.start(ModelKind::Offline, {}, &error), "multiline-normal: start");
+    // 屏蔽 QProcess 信号，避免 readyRead 提前按行消费；waitForFinished 把输出
+    // 读入 QProcess 内部缓冲区后，由 finishRun 一次性收尾（模拟正常退出路径）。
+    runner.freezeProcessSignals();
+    Check(runner.waitProcessFinished(), "multiline-normal: process exited");
+    runner.finishNow(0, static_cast<int>(QProcess::NormalExit));
+
+    Check(outcome.finished, "multiline-normal: finished");
+    Check(outcome.result.ok, "multiline-normal: ok");
+    Check(outcome.result.published, "multiline-normal: published");
+    Check(outcome.result.versionDir == QLatin1String("/tmp/multi"),
+          "multiline-normal: versionDir");
+    bool sawResultEvent = false;
+    for (const auto &e : outcome.events) {
+        if (e.type == InstallerEventType::Result) {
+            sawResultEvent = true;
+        }
+    }
+    Check(sawResultEvent, "multiline-normal: result event emitted");
+}
+
+void TestCancelAndWaitMultilineResult() {
+    QTemporaryDir dir;
+    // cancelAndWait 阻塞 waitForFinished，期间 readyRead 不触发；
+    // 陷阱一次性输出 start + result 多行 JSONL 后正常退出。
+    const auto script = WriteScript(
+        dir.path(), QStringLiteral("multiline-cancel-wait.sh"),
+        R"(trap 'printf "%s\n%s\n" "{\"event\":\"start\"}" "{\"event\":\"result\",\"ok\":true,\"published\":true,\"cancelled\":true,\"error\":\"none\",\"detail\":\"已发布\",\"versionDir\":\"/tmp/multi-cancel\"}"; exit 0' TERM
+while true; do sleep 0.05; done
+)");
+    InstallerRunner runner(script);
+    QString error;
+    Check(runner.start(ModelKind::Offline, {}, &error), "multiline-cancel: start");
+    QThread::msleep(150); // 等陷阱安装
+    runner.cancelAndWait(3000);
+
+    Check(!runner.isRunning(), "multiline-cancel: stopped");
+    Check(runner.lastResult().ok, "multiline-cancel: ok");
+    Check(runner.lastResult().published, "multiline-cancel: published");
+    Check(runner.lastResult().versionDir == QLatin1String("/tmp/multi-cancel"),
+          "multiline-cancel: versionDir");
+}
+
 void TestProgramValidation() {
     InstallerRunner empty{QString()};
     QString reason;
@@ -379,6 +455,8 @@ int main(int argc, char **argv) {
     TestCancelDeliversResult();
     TestCancelAfterPublishReportsPublished();
     TestCancelAndWaitKillsStubbornProcess();
+    TestNormalExitMultilineResultAtFinish();
+    TestCancelAndWaitMultilineResult();
 
     if (g_failures != 0) {
         qCritical() << g_failures << "check(s) failed";

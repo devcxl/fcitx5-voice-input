@@ -23,6 +23,7 @@ struct ServerEvent {
     std::string text;
     std::string itemId;
     std::string error;
+    std::string errorCode;
 };
 
 inline bool IsOptionalString(const Json::Value& object, const char* field) {
@@ -110,6 +111,9 @@ inline bool ParseServerEvent(const std::string& payload, ServerEvent& event) {
     if (decoded.type == EventType::Failed || decoded.type == EventType::Error) {
         if (!ValidateError(json)) return false;
         decoded.error = DescribeError(json);
+        if (decoded.type == EventType::Error && json["error"].isObject()) {
+            decoded.errorCode = json["error"].get("code", "").asString();
+        }
     }
     event = std::move(decoded);
     return true;

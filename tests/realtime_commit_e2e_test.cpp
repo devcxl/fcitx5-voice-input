@@ -138,10 +138,21 @@ std::vector<uint8_t> EncodeTextFrame(const std::string& payload) {
     return frame;
 }
 
+enum class CommitServerMode {
+    /// 第 1 次回 error（模拟对空 buffer 的 commit_empty），第 2 次（End）回最终 completed。
+    ErrorThenUnackedFinal,
+    /// 延迟第 1 次（周期）commit 的 ack 到第 2 次（End）commit 到达后再回：
+    /// 复刻 issue #125 中周期 ack 与 End commit 交错处理的场景。
+    DelayedPeriodicAck,
+};
+
 /// 假服务端：解析客户端 TEXT 帧里的 JSON，遇到 `input_audio_buffer.commit` 计数；
-/// 第 1 次回 error（模拟对空 buffer 的 commit_empty），第 2 次（End）回最终 completed。
+/// 按 CommitServerMode 回包（issue #44 / #125 的端到端复刻）。
 class CommitErrorWsServer {
 public:
+    explicit CommitErrorWsServer(
+        CommitServerMode mode = CommitServerMode::ErrorThenUnackedFinal)
+        : mode_(mode) {}
     ~CommitErrorWsServer() { Stop(); }
 
     bool Start() {
@@ -267,19 +278,40 @@ private:
                 }
 
                 const int count = ++commitCount_;
-                if (count == 1) {
-                    // 周期 commit：回 error，不回 completed（复刻 issue 的场景）
-                    SendText(
-                        "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
-                        "\"code\":\"input_audio_buffer_commit_empty\","
-                        "\"message\":\"buffer is empty\"}}");
+                if (mode_ == CommitServerMode::ErrorThenUnackedFinal) {
+                    if (count == 1) {
+                        // 周期 commit：回 error，不回 completed（复刻 issue 的场景）
+                        SendText(
+                            "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\","
+                            "\"code\":\"input_audio_buffer_commit_empty\","
+                            "\"message\":\"buffer is empty\"}}");
+                    } else {
+                        // End commit：服务端**不回** committed ack（复刻 issue 实测场景），
+                        // 直接补发最终 completed
+                        std::this_thread::sleep_for(80ms);
+                        SendText(
+                            "{\"type\":\"conversation.item.input_audio_transcription.completed\","
+                            "\"item_id\":\"item_end\",\"transcript\":\"最终文本\"}");
+                    }
                 } else {
-                    // End commit：服务端**不回** committed ack（复刻 issue 实测场景），
-                    // 直接补发最终 completed
-                    std::this_thread::sleep_for(80ms);
+                    if (count == 1) {
+                        // 周期 commit：暂不回 ack，等 End commit 到达后一起回
+                        continue;
+                    }
+                    // 先回周期 commit 的 ack，再回 End commit 的 ack；
+                    // 随后按顺序补发周期 item 与 End item 的 completed。
+                    SendText(
+                        "{\"type\":\"input_audio_buffer.committed\","
+                        "\"item_id\":\"item_periodic\"}");
+                    SendText(
+                        "{\"type\":\"input_audio_buffer.committed\","
+                        "\"item_id\":\"item_end\"}");
                     SendText(
                         "{\"type\":\"conversation.item.input_audio_transcription.completed\","
-                        "\"item_id\":\"item_end\",\"transcript\":\"最终文本\"}");
+                        "\"item_id\":\"item_periodic\",\"transcript\":\"周期文本\"}");
+                    SendText(
+                        "{\"type\":\"conversation.item.input_audio_transcription.completed\","
+                        "\"item_id\":\"item_end\",\"transcript\":\"尾段文本\"}");
                 }
             }
         }
@@ -288,6 +320,7 @@ private:
     int listenFd_ = -1;
     int clientFd_ = -1;
     uint16_t port_ = 0;
+    CommitServerMode mode_;
     std::atomic<bool> stopping_{false};
     std::atomic<int> commitCount_{0};
     std::thread thread_;
@@ -362,6 +395,79 @@ bool TestFinalIsPublishedWithoutFallbackWait() {
                  "the published text must be the server transcript");
 }
 
+/// issue #125 核心断言：周期 commit ack 延迟到 End commit 之后处理时，
+/// 不得把周期 item 当最终，尾段文本必须进入最终结果。
+bool TestDelayedPeriodicAckKeepsTail() {
+    CommitErrorWsServer server(CommitServerMode::DelayedPeriodicAck);
+    if (!Check(server.Start(), "fake server must listen")) return false;
+
+    fcitx::AsrEngine::Config config;
+    config.apiEndpoint = server.Url();
+    config.apiKey = "test-key";
+    config.modelName = "gpt-live-transcribe";
+    config.commitIntervalMs = 1000;
+
+    auto session = std::make_shared<fcitx::RealtimeAsrSession>(config, nullptr, 2);
+    std::atomic<bool> gotFinal{false};
+    std::atomic<int> finalCount{0};
+    std::string finalText;
+    std::mutex finalMutex;
+    session->SetResultCallback([&](const std::string& text, bool isFinal, uint64_t) {
+        if (!isFinal) return;
+        std::lock_guard<std::mutex> lock(finalMutex);
+        finalText = text;
+        gotFinal.store(true);
+        ++finalCount;
+    });
+
+    session->StartWorker();
+
+    std::vector<float> audio(1600, 0.01f);
+    for (int i = 0; i < 250; ++i) {
+        session->FeedAudio(audio.data(), audio.size());
+        std::this_thread::sleep_for(10ms);
+        if (server.SawCommit()) break;
+    }
+    if (!Check(server.SawCommit(),
+               "the periodic commit must have reached the fake server")) {
+        session->Cancel();
+        session->JoinWithTimeout(2s);
+        server.Stop();
+        return false;
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    session->End();
+
+    const auto deadline = start + 6s;
+    while (std::chrono::steady_clock::now() < deadline && !gotFinal.load()) {
+        std::this_thread::sleep_for(10ms);
+    }
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - start);
+
+    session->Cancel();
+    session->JoinWithTimeout(3s);
+    server.Stop();
+
+    std::string published;
+    {
+        std::lock_guard<std::mutex> lock(finalMutex);
+        published = finalText;
+    }
+    std::cerr << "  delayed-ack: final=" << gotFinal.load() << " text=\"" << published
+              << "\" after " << elapsed.count() << "ms\n";
+    return Check(gotFinal.load(), "the final result must be published") &&
+           Check(finalCount.load() == 1,
+                 "only one final result may be published per session") &&
+           Check(elapsed < 3000ms,
+                 "the delayed periodic ack must not trigger a fallback timeout") &&
+           Check(published.find("周期文本") != std::string::npos,
+                 "the periodic transcript must be kept in the final result") &&
+           Check(published.find("尾段文本") != std::string::npos,
+                 "the tail transcript from the End commit must not be lost");
+}
+
 } // namespace
 
 int main() {
@@ -369,5 +475,8 @@ int main() {
         std::cerr << "SKIP: libcurl has no WebSocket support on this platform.\n";
         return 0;
     }
-    return TestFinalIsPublishedWithoutFallbackWait() ? 0 : 1;
+    return TestFinalIsPublishedWithoutFallbackWait() &&
+                   TestDelayedPeriodicAckKeepsTail()
+               ? 0
+               : 1;
 }
