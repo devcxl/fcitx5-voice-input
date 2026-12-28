@@ -20,6 +20,21 @@ target_include_directories(audio_frame_assembler_test PRIVATE
 
 add_test(NAME audio_frame_assembler_test COMMAND audio_frame_assembler_test)
 
+# VADWorker 时长/pre-roll 回归测试：测试文件提供假 SileroVad，不链接真实模型。
+add_executable(vad_worker_test
+    vad_worker_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/vad/vad.cpp
+)
+target_include_directories(vad_worker_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+)
+target_compile_definitions(vad_worker_test PRIVATE
+    VOICE_INPUT_MODEL_DIR="${VOICE_INPUT_MODEL_DIR}")
+target_link_libraries(vad_worker_test PRIVATE ${FCITX5_LIBRARIES})
+add_test(NAME vad_worker_test COMMAND vad_worker_test)
+set_tests_properties(vad_worker_test PROPERTIES TIMEOUT 30)
+
 add_executable(sherpa_paths_test
     sherpa_paths_test.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/sherpa_paths.cpp

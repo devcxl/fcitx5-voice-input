@@ -23,7 +23,13 @@ int64_t NowMs() {
 }
 
 size_t PreRollSamples(int preRollMs) {
-    return static_cast<size_t>(kSampleRate) * preRollMs / 1000;
+    if (preRollMs <= 0) return 0;
+    return static_cast<size_t>(kSampleRate) *
+           static_cast<size_t>(preRollMs) / 1000;
+}
+
+int SamplesToMs(uint64_t samples) {
+    return static_cast<int>(samples * 1000 / kSampleRate);
 }
 
 } // namespace
@@ -129,12 +135,21 @@ void VADWorker::ProcessFrame(const AudioFrame& frame, float probability,
     bool speechStart = probability >= config.speechThreshold;
     bool speechKeep = probability >= config.silenceThreshold;
 
+    // 防御性 clamp：非法配置不应导致无界/立即触发或负时长。
+    const int minSpeechMs = std::max(0, config.minSpeechMs);
+    const int maxSpeechMs = std::max(1, config.maxSpeechMs);
+    const int endSilenceMs = std::max(0, config.endSilenceMs);
+
     if (state_ == State::Idle) {
         if (speechStart) {
             speechFrames_++;
             if (speechFrames_ >= config.startFrames) {
                 state_ = State::Speaking;
-                startMs_ = frame.timestamp_ms - config.preRollMs;
+                // Begin 时间戳按实际已缓存的 pre-roll 样本数回推，
+                // 会话刚开始/Reset 后 pre-roll 未满时不早于实际音频。
+                int64_t preRollDurationMs =
+                    static_cast<int64_t>(preRoll_.size()) * 1000 / kSampleRate;
+                startMs_ = frame.timestamp_ms - preRollDurationMs;
 
                 SpeechEvent begin;
                 begin.type = SpeechEventType::Begin;
@@ -156,8 +171,9 @@ void VADWorker::ProcessFrame(const AudioFrame& frame, float probability,
                 if (speechEventQueue_) speechEventQueue_->Push(std::move(audio));
 
                 silenceFrames_ = 0;
-                lastSpeechMs_ = frame.timestamp_ms;
                 speechFrames_ = 0;
+                utteranceSamples_ = frame.pcm.size();
+                lastSpeechSamples_ = utteranceSamples_;
 
                 FCITX_INFO() << "[voice-input:vadworker] Speech onset"
                              << " startMs=" << startMs_
@@ -182,24 +198,24 @@ void VADWorker::ProcessFrame(const AudioFrame& frame, float probability,
     audio.pcm.assign(frame.pcm.begin(), frame.pcm.end());
     if (speechEventQueue_) speechEventQueue_->Push(std::move(audio));
 
+    utteranceSamples_ += frame.pcm.size();
     if (speechKeep) {
         silenceFrames_ = 0;
-        lastSpeechMs_ = frame.timestamp_ms;
+        lastSpeechSamples_ = utteranceSamples_;
     } else {
         silenceFrames_++;
     }
 
-    int endSilenceFrames =
-        config.endSilenceMs / kFrameMs;
+    int endSilenceFrames = std::max(1, endSilenceMs / kFrameMs);
     bool silenceEnd = silenceFrames_ >= endSilenceFrames;
 
-    int maxDurationMs = config.maxSpeechMs;
-    bool tooLong =
-        (lastSpeechMs_ - startMs_) >= maxDurationMs;
+    // MaxSpeechMs 约束整段音频（含尾静音）；minSpeechMs 只统计实际语音部分。
+    int speechDurationMs = SamplesToMs(lastSpeechSamples_);
+    bool tooLong = SamplesToMs(utteranceSamples_) >= maxSpeechMs;
 
     if (silenceEnd || tooLong) {
-        int durationMs = static_cast<int>((lastSpeechMs_ - startMs_));
-        if (durationMs >= config.minSpeechMs) {
+        int durationMs = speechDurationMs;
+        if (durationMs >= minSpeechMs) {
             SpeechEvent end;
             end.type = SpeechEventType::End;
             end.timestamp_ms = frame.timestamp_ms;
@@ -212,7 +228,7 @@ void VADWorker::ProcessFrame(const AudioFrame& frame, float probability,
             cancel.timestamp_ms = frame.timestamp_ms;
             if (speechEventQueue_) speechEventQueue_->Push(std::move(cancel));
             FCITX_DEBUG() << "[voice-input:vadworker] Utterance too short ("
-                          << durationMs << "ms < " << config.minSpeechMs
+                          << durationMs << "ms < " << minSpeechMs
                           << "ms), cancelled";
         }
 
@@ -241,7 +257,8 @@ void VADWorker::ResetSession() {
     speechFrames_ = 0;
     silenceFrames_ = 0;
     startMs_ = 0;
-    lastSpeechMs_ = 0;
+    utteranceSamples_ = 0;
+    lastSpeechSamples_ = 0;
 }
 
 } // namespace fcitx
