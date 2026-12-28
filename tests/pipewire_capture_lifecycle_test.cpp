@@ -20,7 +20,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,6 +55,7 @@ struct FakePw {
     decltype(&fakepw_stream_new_count) streamNew = nullptr;
     decltype(&fakepw_stream_destroy_count) streamDestroy = nullptr;
     decltype(&fakepw_stream_connect_count) streamConnect = nullptr;
+    decltype(&fakepw_stream_disconnect_count) streamDisconnect = nullptr;
     decltype(&fakepw_stream_queue_count) streamQueue = nullptr;
     decltype(&fakepw_core_disconnect_count) coreDisconnect = nullptr;
     decltype(&fakepw_context_destroy_count) contextDestroy = nullptr;
@@ -60,6 +63,9 @@ struct FakePw {
     decltype(&fakepw_thread_loop_stop_count) loopStop = nullptr;
     decltype(&fakepw_thread_loop_destroy_count) loopDestroy = nullptr;
     decltype(&fakepw_dequeue_count) dequeue = nullptr;
+    decltype(&fakepw_destroy_while_callback_active_count) destroyWhileCallbackActive = nullptr;
+    decltype(&fakepw_destroy_while_connected_count) destroyWhileConnected = nullptr;
+    decltype(&fakepw_operation_log) operationLog = nullptr;
     decltype(&fakepw_set_sample_value) setSampleValue = nullptr;
     decltype(&fakepw_set_samples_per_buffer) setSamplesPerBuffer = nullptr;
     decltype(&fakepw_set_callback_interval_ms) setCallbackInterval = nullptr;
@@ -92,6 +98,7 @@ bool LoadFakePw(FakePw& fp) {
     LOAD(streamNew, "fakepw_stream_new_count");
     LOAD(streamDestroy, "fakepw_stream_destroy_count");
     LOAD(streamConnect, "fakepw_stream_connect_count");
+    LOAD(streamDisconnect, "fakepw_stream_disconnect_count");
     LOAD(streamQueue, "fakepw_stream_queue_count");
     LOAD(coreDisconnect, "fakepw_core_disconnect_count");
     LOAD(contextDestroy, "fakepw_context_destroy_count");
@@ -99,6 +106,9 @@ bool LoadFakePw(FakePw& fp) {
     LOAD(loopStop, "fakepw_thread_loop_stop_count");
     LOAD(loopDestroy, "fakepw_thread_loop_destroy_count");
     LOAD(dequeue, "fakepw_dequeue_count");
+    LOAD(destroyWhileCallbackActive, "fakepw_destroy_while_callback_active_count");
+    LOAD(destroyWhileConnected, "fakepw_destroy_while_connected_count");
+    LOAD(operationLog, "fakepw_operation_log");
     LOAD(setSampleValue, "fakepw_set_sample_value");
     LOAD(setSamplesPerBuffer, "fakepw_set_samples_per_buffer");
     LOAD(setCallbackInterval, "fakepw_set_callback_interval_ms");
@@ -173,11 +183,14 @@ int RunLifecycle(FakePw& fp) {
 
     capture.Stop();
     Check(!capture.IsRunning(), "IsRunning() false after Stop");
+    Check(fp.streamDisconnect() == 1, "pw_stream_disconnect called once on Stop");
     Check(fp.streamDestroy() == 1, "pw_stream_destroy called once on Stop");
     Check(fp.loopStop() == 1, "pw_thread_loop_stop called once");
     Check(fp.loopDestroy() == 1, "pw_thread_loop_destroy called once");
     Check(fp.coreDisconnect() == 1, "pw_core_disconnect called once");
     Check(fp.contextDestroy() == 1, "pw_context_destroy called once");
+    Check(fp.destroyWhileCallbackActive() == 0, "no destroy during RT callback");
+    Check(fp.destroyWhileConnected() == 0, "no destroy while stream connected");
     return g_failures == 0 ? 0 : 1;
 }
 
@@ -287,11 +300,101 @@ int RunEmptyBuffers(FakePw& fp) {
     return g_failures ? 1 : 0;
 }
 
+// 场景 5：Stop/析构期间存在在途 RT 回调时，先 disconnect 等待回调收敛，
+// 再 destroy stream / join drain / 销毁 core+context / 最后停 thread loop。
+int RunStopDuringCallback(FakePw& fp) {
+    fp.reset();
+    fp.setSampleValue(0.25f);
+
+    ThreadSafeQueue<fcitx::AudioFrame> queue;
+    fcitx::PipeWireCapture capture;
+    capture.SetFrameQueue(&queue);
+
+    Check(capture.Start(), "Start() succeeds");
+    fcitx::AudioFrame frame;
+    Check(PopFrame(queue, frame), "capture produces frames before stop race");
+
+    fp.holdNextDequeue();
+    Check(WaitFor([&] { return fp.dequeueHeld() != 0; }, 2s),
+          "RT callback blocked inside dequeue");
+
+    std::atomic<bool> stopDone{false};
+    std::thread stopper([&] {
+        capture.Stop();
+        stopDone.store(true);
+    });
+
+    Check(WaitFor([&] { return fp.streamDisconnect() >= 1; }, 2s),
+          "Stop disconnects the stream");
+    Check(!stopDone.load(), "Stop waits for the in-flight RT callback");
+    Check(fp.streamDestroy() == 0, "stream not destroyed while RT callback active");
+
+    fp.releaseHeldDequeue();
+    stopper.join();
+    Check(stopDone.load(), "Stop completes after the RT callback finishes");
+    Check(!capture.IsRunning(), "IsRunning() false after Stop");
+    Check(fp.streamDisconnect() == 1, "pw_stream_disconnect called once");
+    Check(fp.streamDestroy() == 1, "pw_stream_destroy called once");
+    Check(fp.destroyWhileCallbackActive() == 0,
+          "stream not destroyed while RT callback active");
+    Check(fp.destroyWhileConnected() == 0, "stream disconnected before destroy");
+    Check(fp.loopStop() == 1, "pw_thread_loop_stop called once");
+    Check(fp.loopDestroy() == 1, "pw_thread_loop_destroy called once");
+    Check(fp.coreDisconnect() == 1, "pw_core_disconnect called once");
+    Check(fp.contextDestroy() == 1, "pw_context_destroy called once");
+
+    char log[512] = {};
+    fp.operationLog(log, sizeof(log));
+    const std::string ops(log);
+    const auto pos = [&](const std::string& token) { return ops.find(token); };
+    const auto npos = std::string::npos;
+    Check(pos("stream_disconnect") != npos && pos("stream_destroy") != npos &&
+              pos("stream_disconnect") < pos("stream_destroy"),
+          "disconnect precedes stream destroy");
+    Check(pos("stream_destroy") != npos && pos("core_disconnect") != npos &&
+              pos("stream_destroy") < pos("core_disconnect"),
+          "stream destroyed before core disconnect");
+    Check(pos("context_destroy") != npos && pos("loop_stop") != npos &&
+              pos("context_destroy") < pos("loop_stop"),
+          "context destroyed (RT data-loop converged) before thread loop stop");
+    Check(pos("loop_stop") != npos && pos("loop_destroy") != npos &&
+              pos("loop_stop") < pos("loop_destroy"),
+          "thread loop stopped before destroy");
+
+    // 同一场景覆盖重启与析构路径：再次 Start，然后由另一线程析构。
+    fp.reset();
+    fp.setSampleValue(0.5f);
+    auto restarted = std::make_unique<fcitx::PipeWireCapture>();
+    restarted->SetFrameQueue(&queue);
+    Check(restarted->Start(), "capture restarts after Stop");
+    Check(PopFrame(queue, frame) && frame.pcm[0] == Expected(0.5f),
+          "restarted capture produces frames");
+
+    fp.holdNextDequeue();
+    Check(WaitFor([&] { return fp.dequeueHeld() != 0; }, 2s),
+          "restarted RT callback blocked inside dequeue");
+    std::thread destroyer([&] { restarted.reset(); });
+    Check(WaitFor([&] { return fp.streamDisconnect() >= 1; }, 2s),
+          "destructor disconnects the stream");
+    Check(fp.streamDestroy() == 0, "destructor waits for the in-flight RT callback");
+    fp.releaseHeldDequeue();
+    destroyer.join();
+    Check(fp.streamDisconnect() == 1, "destructor disconnects stream once");
+    Check(fp.streamDestroy() == 1, "destructor destroys stream once");
+    Check(fp.destroyWhileCallbackActive() == 0, "destructor avoids RT callback UAF");
+    Check(fp.destroyWhileConnected() == 0, "destructor disconnects before destroy");
+    Check(fp.loopStop() == 1 && fp.loopDestroy() == 1 && fp.coreDisconnect() == 1 &&
+              fp.contextDestroy() == 1,
+          "destructor releases all PipeWire resources");
+    return g_failures == 0 ? 0 : 1;
+}
+
 int RunScenario(const std::string& scenario, FakePw& fp) {
     if (scenario == "lifecycle") return RunLifecycle(fp);
     if (scenario == "stale") return RunStale(fp);
     if (scenario == "error") return RunError(fp);
     if (scenario == "empty") return RunEmptyBuffers(fp);
+    if (scenario == "stoprace") return RunStopDuringCallback(fp);
     std::cerr << "FAIL: unknown scenario '" << scenario << "'\n";
     return 2;
 }
@@ -322,7 +425,7 @@ int RunParent(const std::string& fakeLibDir) {
                           ? ""
                           : ":" + EnvOrEmpty("LD_LIBRARY_PATH"));
 
-    for (const char* scenario : {"lifecycle", "stale", "error", "empty"}) {
+    for (const char* scenario : {"lifecycle", "stale", "error", "empty", "stoprace"}) {
         const pid_t pid = fork();
         if (pid == 0) {
             setenv("LD_LIBRARY_PATH", childLd.c_str(), 1);
