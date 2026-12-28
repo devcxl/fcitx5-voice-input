@@ -1,18 +1,20 @@
 // 假 libpipewire-0.3 实现，仅在测试中通过 LD_LIBRARY_PATH 加载。
 // 见 tests/support/fake_pipewire.h 的接口说明。
 //
-// 编译期直接包含上游 <pipewire/pipewire.h>，因此导出的 18 个 pw_* 入口与 SDK
+// 编译期直接包含上游 <pipewire/pipewire.h>，因此导出的 21 个 pw_* 入口与 SDK
 // 声明逐字一致（含 pw_properties_new / pw_init 的可变参数与 SPA_SENTINEL），
 // 无需手写、猜测函数指针签名。
 
 #include "fake_pipewire.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
 #include <thread>
+#include <string>
 #include <vector>
 
 #include <pipewire/pipewire.h>
@@ -31,6 +33,7 @@ struct State {
     unsigned streamNew = 0;
     unsigned streamDestroy = 0;
     unsigned streamConnect = 0;
+    unsigned streamDisconnect = 0;
     unsigned streamQueue = 0;
     unsigned coreDisconnect = 0;
     unsigned contextDestroy = 0;
@@ -38,6 +41,8 @@ struct State {
     unsigned loopStop = 0;
     unsigned loopDestroy = 0;
     unsigned dequeue = 0;
+    unsigned destroyWhileCallbackActive = 0;
+    unsigned destroyWhileConnected = 0;
     unsigned emptyMode = 0;
     bool oneValidBuffer = false;
 
@@ -56,8 +61,16 @@ struct State {
     void* userdata = nullptr;
     void* stream = nullptr;
 
+    // Main loop and data-loop (RT) are separate threads, matching real PipeWire:
+    // pw_thread_loop_stop() only joins the main loop thread; the RT callback
+    // thread keeps running until the context is destroyed.
     bool running = false;
-    std::thread thread;
+    std::thread mainThread;
+    bool rtRunning = false;
+    std::thread rtThread;
+    bool callbackActive = false;
+
+    std::string log;
 };
 
 State& G() {
@@ -150,6 +163,48 @@ struct pw_context* pw_context_new(struct pw_loop* main_loop, struct pw_propertie
     (void)main_loop;
     (void)user_data_size;
     if (props) std::free(props);
+
+    State& g = G();
+    {
+        std::lock_guard<std::mutex> lock(g.mutex);
+        g.rtRunning = false;
+        g.releaseHeld = true;
+        g.cv.notify_all();
+    }
+    if (g.rtThread.joinable()) g.rtThread.join();
+    {
+        std::lock_guard<std::mutex> lock(g.mutex);
+        g.rtRunning = true;
+        g.releaseHeld = false;
+        g.callbackActive = false;
+    }
+    g.rtThread = std::thread([] {
+        State& state = G();
+        for (;;) {
+            pw_stream_events events{};
+            void* userdata = nullptr;
+            bool deliver = false;
+            unsigned interval = kDefaultCallbackIntervalMs;
+            {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                if (!state.rtRunning) break;
+                interval = state.callbackIntervalMs;
+                if (state.connected && state.haveStream && state.events.process) {
+                    events = state.events;
+                    userdata = state.userdata;
+                    deliver = true;
+                    state.callbackActive = true;
+                }
+            }
+            if (deliver) {
+                events.process(userdata);
+                std::lock_guard<std::mutex> lock(state.mutex);
+                state.callbackActive = false;
+                state.cv.notify_all();
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(interval));
+        }
+    });
     return reinterpret_cast<pw_context*>(new FakeContext{});
 }
 
@@ -162,7 +217,18 @@ struct pw_core* pw_context_connect(struct pw_context* context, struct pw_propert
 }
 
 void pw_context_destroy(struct pw_context* context) {
-    Read([](State& g) { ++g.contextDestroy; });
+    State& g = G();
+    std::thread rtThread;
+    {
+        std::lock_guard<std::mutex> lock(g.mutex);
+        ++g.contextDestroy;
+        g.log += "context_destroy;";
+        g.rtRunning = false;
+        g.releaseHeld = true;
+        g.cv.notify_all();
+        rtThread = std::move(g.rtThread);
+    }
+    if (rtThread.joinable()) rtThread.join();
     delete reinterpret_cast<FakeContext*>(context);
 }
 
@@ -210,9 +276,25 @@ int pw_stream_connect(struct pw_stream* stream, enum pw_direction direction,
     (void)n_params;
     Read([&](State& g) {
         ++g.streamConnect;
+        g.log += "stream_connect;";
         g.stream = reinterpret_cast<FakeStream*>(stream);
         g.connected = true;
     });
+    return 0;
+}
+
+int pw_stream_disconnect(struct pw_stream* stream) {
+    State& g = G();
+    std::unique_lock<std::mutex> lock(g.mutex);
+    ++g.streamDisconnect;
+    g.log += "stream_disconnect;";
+    if (g.stream == reinterpret_cast<FakeStream*>(stream)) {
+        // Stop scheduling new callbacks and wait for any in-flight process
+        // callback before returning (bounded by kHoldTimeout).
+        g.connected = false;
+        g.cv.notify_all();
+        g.cv.wait_for(lock, kHoldTimeout, [&] { return !g.callbackActive; });
+    }
     return 0;
 }
 
@@ -255,27 +337,44 @@ int pw_stream_queue_buffer(struct pw_stream* stream, struct pw_buffer* buffer) {
 }
 
 void pw_stream_destroy(struct pw_stream* stream) {
-    Read([&](State& g) {
+    State& g = G();
+    {
+        std::unique_lock<std::mutex> lock(g.mutex);
         ++g.streamDestroy;
+        g.log += "stream_destroy;";
         if (g.stream == reinterpret_cast<FakeStream*>(stream)) {
+            // Record lifecycle violations: destroying a still-connected stream,
+            // or while its RT process callback is running.
+            if (g.connected) ++g.destroyWhileConnected;
+            const bool active = g.callbackActive;
+            if (active) ++g.destroyWhileCallbackActive;
             g.stream = nullptr;
             g.haveStream = false;
             g.connected = false;
             g.events = pw_stream_events{};
             g.userdata = nullptr;
+            if (active) {
+                g.cv.wait_for(lock, kHoldTimeout, [&] { return !g.callbackActive; });
+            }
         }
-    });
+    }
     delete reinterpret_cast<FakeStream*>(stream);
 }
 
 int pw_core_disconnect(struct pw_core* core) {
-    Read([](State& g) { ++g.coreDisconnect; });
+    Read([](State& g) {
+        ++g.coreDisconnect;
+        g.log += "core_disconnect;";
+    });
     delete reinterpret_cast<FakeCore*>(core);
     return 0;
 }
 
 void pw_thread_loop_destroy(struct pw_thread_loop* loop) {
-    Read([](State& g) { ++g.loopDestroy; });
+    Read([](State& g) {
+        ++g.loopDestroy;
+        g.log += "loop_destroy;";
+    });
     delete reinterpret_cast<FakeLoop*>(loop);
 }
 
@@ -284,28 +383,13 @@ int pw_thread_loop_start(struct pw_thread_loop* loop) {
     State& g = G();
     std::lock_guard<std::mutex> lock(g.mutex);
     ++g.loopStart;
+    g.log += "loop_start;";
     if (g.running) return 0;
     g.running = true;
-    g.thread = std::thread([] {
+    g.mainThread = std::thread([] {
         State& state = G();
-        for (;;) {
-            pw_stream_events events{};
-            void* userdata = nullptr;
-            bool deliver = false;
-            unsigned interval = kDefaultCallbackIntervalMs;
-            {
-                std::lock_guard<std::mutex> lock(state.mutex);
-                if (!state.running) break;
-                interval = state.callbackIntervalMs;
-                if (state.connected && state.haveStream) {
-                    events = state.events;
-                    userdata = state.userdata;
-                    deliver = true;
-                }
-            }
-            if (deliver && events.process) events.process(userdata);
-            std::this_thread::sleep_for(std::chrono::milliseconds(interval));
-        }
+        std::unique_lock<std::mutex> lock(state.mutex);
+        state.cv.wait(lock, [&] { return !state.running; });
     });
     return 0;
 }
@@ -317,14 +401,21 @@ void pw_thread_loop_stop(struct pw_thread_loop* loop) {
     {
         std::lock_guard<std::mutex> lock(g.mutex);
         ++g.loopStop;
+        g.log += "loop_stop;";
         if (!g.running) return;
         g.running = false;
-        // 释放可能被 held-next-dequeue 阻塞的回调，保证 join 有界。
-        g.releaseHeld = true;
         g.cv.notify_all();
-        thread = std::move(g.thread);
+        thread = std::move(g.mainThread);
     }
     if (thread.joinable()) thread.join();
+}
+
+void pw_thread_loop_lock(struct pw_thread_loop* loop) {
+    (void)loop;
+}
+
+void pw_thread_loop_unlock(struct pw_thread_loop* loop) {
+    (void)loop;
 }
 
 const char* pw_stream_state_as_string(enum pw_stream_state state) {
@@ -350,6 +441,7 @@ void fakepw_reset(void) {
         g.streamNew = 0;
         g.streamDestroy = 0;
         g.streamConnect = 0;
+        g.streamDisconnect = 0;
         g.streamQueue = 0;
         g.coreDisconnect = 0;
         g.contextDestroy = 0;
@@ -357,6 +449,8 @@ void fakepw_reset(void) {
         g.loopStop = 0;
         g.loopDestroy = 0;
         g.dequeue = 0;
+        g.destroyWhileCallbackActive = 0;
+        g.destroyWhileConnected = 0;
         g.emptyMode = 0;
         g.oneValidBuffer = false;
         g.sampleValue = 0.0f;
@@ -367,8 +461,11 @@ void fakepw_reset(void) {
         g.releaseHeld = false;
         g.heldValue = 0.0f;
         g.haveStream = false;
+        g.connected = false;
+        g.stream = nullptr;
         g.events = pw_stream_events{};
         g.userdata = nullptr;
+        g.log.clear();
     });
 }
 
@@ -380,6 +477,15 @@ unsigned fakepw_stream_destroy_count(void) {
 }
 unsigned fakepw_stream_connect_count(void) {
     return Read([](State& g) { return g.streamConnect; });
+}
+unsigned fakepw_stream_disconnect_count(void) {
+    return Read([](State& g) { return g.streamDisconnect; });
+}
+unsigned fakepw_destroy_while_callback_active_count(void) {
+    return Read([](State& g) { return g.destroyWhileCallbackActive; });
+}
+unsigned fakepw_destroy_while_connected_count(void) {
+    return Read([](State& g) { return g.destroyWhileConnected; });
 }
 unsigned fakepw_stream_queue_count(void) {
     return Read([](State& g) { return g.streamQueue; });
@@ -435,6 +541,17 @@ void fakepw_release_held_dequeue(void) {
 }
 float fakepw_held_sample_value(void) {
     return Read([](State& g) { return g.heldValue; });
+}
+
+unsigned fakepw_operation_log(char* buffer, unsigned size) {
+    if (!buffer || size == 0) return 0;
+    State& g = G();
+    std::lock_guard<std::mutex> lock(g.mutex);
+    const unsigned length = static_cast<unsigned>(
+        std::min<size_t>(g.log.size(), static_cast<size_t>(size) - 1));
+    g.log.copy(buffer, length);
+    buffer[length] = '\0';
+    return length;
 }
 
 void fakepw_trigger_stream_error(const char* message) {
