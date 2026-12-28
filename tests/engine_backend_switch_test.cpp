@@ -18,6 +18,7 @@
 
 #include <atomic>
 
+#include <fcitx-config/iniparser.h>
 #include <fcitx-utils/event.h>
 // 与 engine.cpp 一致：旧发行版只有弃用的 standardpath.h。
 #if __has_include(<fcitx-utils/standardpaths.h>)
@@ -41,6 +42,7 @@ struct PipelineBoundary {
     int starts = 0;
     std::vector<std::string> installs;  // "<null>" 表示清空引擎
     std::vector<uint64_t> rotations;
+    std::vector<int> vadThresholds;
     bool engineInstalled = false;
     bool capturing = false;
 };
@@ -135,6 +137,9 @@ void fcitx::Pipeline::SetAsrEngine(std::unique_ptr<fcitx::AsrEngine> engine) {
     boundary.engineInstalled = engine != nullptr;
     boundary.installs.push_back(engine ? engine->Name() : "<null>");
 }
+void fcitx::Pipeline::SetConfig(const fcitx::VoiceInputConfig& config) {
+    boundary.vadThresholds.push_back(config.vadThreshold.value());
+}
 void fcitx::Pipeline::RotateGeneration(uint64_t generation) {
     boundary.rotations.push_back(generation);
     generation_.store(generation);
@@ -222,6 +227,71 @@ int main(int argc, char** argv) {
 
     fcitx::InputMethodActivatedEvent activated("voiceinput", context.get());
     engine->activate(entry, activated);
+
+    if (scenario == "reload-config") {
+        if (boundary.installs.size() != 1 ||
+            boundary.installs[0] != "openai-compat") {
+            return 1 + std::fprintf(stderr, "FAIL: openai not installed\n");
+        }
+        at(10, [&] {
+            fcitx::RawConfig mainCfg;
+            mainCfg.setValueByPath("ActiveBackend", "deepseek");
+            mainCfg.setValueByPath("VADThreshold", "33");
+            if (!fcitx::safeSaveAsIni(mainCfg, "conf/voiceinput.conf")) {
+                fail("cannot write reload config file");
+                return;
+            }
+            engine->reloadConfig();
+            if (boundary.installs.size() != 2 ||
+                boundary.installs[1] != "deepseek") {
+                fail("reloadConfig did not switch the installed ASR engine");
+                return;
+            }
+            if (boundary.vadThresholds.empty() ||
+                boundary.vadThresholds.back() != 33) {
+                fail("reloadConfig did not apply VAD config");
+                return;
+            }
+        });
+        at(40, [&] {
+            // 只改 VAD、后端未变：reloadConfig 不应重建引擎。
+            const size_t installsBefore = boundary.installs.size();
+            fcitx::RawConfig vadOnly;
+            vadOnly.setValueByPath("ActiveBackend", "deepseek");
+            vadOnly.setValueByPath("VADThreshold", "44");
+            if (!fcitx::safeSaveAsIni(vadOnly, "conf/voiceinput.conf")) {
+                fail("cannot write VAD reload config file");
+                return;
+            }
+            engine->reloadConfig();
+            if (boundary.installs.size() != installsBefore) {
+                fail("VAD-only reloadConfig rebuilt the engine");
+                return;
+            }
+            if (boundary.vadThresholds.empty() ||
+                boundary.vadThresholds.back() != 44) {
+                fail("VAD-only reloadConfig did not apply the new threshold");
+                return;
+            }
+        });
+        at(70, [&] {
+            // reloadConfig 已切到 deepseek 后，再 setConfig 保存同一后端：
+            // 引擎仍是 deepseek，不应需要重建也不会永久错配。
+            const size_t installsBefore = boundary.installs.size();
+            fcitx::RawConfig sameBackend;
+            sameBackend.setValueByPath("ActiveBackend", "deepseek");
+            engine->setConfig(sameBackend);
+            if (boundary.installs.size() != installsBefore ||
+                boundary.installs.back() != "deepseek") {
+                fail("setConfig after reloadConfig left engine inconsistent");
+                return;
+            }
+            std::printf("PASS: reloadConfig applies config and stays consistent\n");
+            finish(0);
+        });
+        instance.eventLoop().exec();
+        return rc;
+    }
 
     if (scenario == "cloud-sync") {
         if (boundary.installs.size() != 1 || boundary.installs[0] == "<null>") {
