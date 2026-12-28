@@ -104,6 +104,8 @@ protected:
 private:
     void handleStdout();
     void handleStderr();
+    void drainStdoutLines(bool flushRemainder);
+    void drainStderrLines(bool flushRemainder);
 
     QString program_;
     QProcess *process_ = nullptr;
