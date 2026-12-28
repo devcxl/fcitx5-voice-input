@@ -21,15 +21,34 @@ inline constexpr std::chrono::milliseconds kEndIdleTimeout{5000};
 /// 递减，服务端返回 `error`（例如对空 buffer 的 `input_audio_buffer_commit_empty`）
 /// 时不递减 → 计数永久虚高 → 最终的 `completed` 被误判为「非最终 item」→ 只能等
 /// 兜底超时才上屏。集合按服务端确认的 `item_id` 增删，天然对重复/丢失事件更鲁棒。
+///
+/// 为何还要 commit/ack 序号（issue #125）：周期 commit 已发出、其 `committed` ack
+/// 尚未被 worker 处理时，End() 会立刻发出 End commit。此时服务端先回的 `committed`
+/// 属于周期 commit；若把「End 发出后的第一个 ack」当作 End item，就会把周期 item
+/// 的 `completed` 误判为最终并丢弃尾段。按发送/确认序号精确对齐 End ack：
+/// 每次发送 commit 递增 `commitsSent_`，每次收到 `committed` 递增 `acksReceived_`，
+/// End commit 发送时记下其序号；只有序号对齐的 ack 才登记为 End item。
 class RealtimeCommitTracker {
 public:
+    /// 周期/会话上限 commit 发送成功时调用（End commit 由 MarkEndCommitSent 计数）。
+    void OnCommitSent() { ++commitsSent_; }
+
+    /// 服务端以 error 明确拒绝了一个在途 commit（不产生 item，也不回 committed ack）：
+    /// 它不占用后续 ack 序号，也不应被算作待确认的周期 commit。
+    void OnCommitRejected() {
+        if (commitsSent_ > acksReceived_ + commitRejections_) ++commitRejections_;
+    }
+
     /// 收到 `input_audio_buffer.committed`（服务端确认 commit）时登记 item。
     /// 以服务端确认而非本地发送为准，避免把被服务端拒绝的 commit 计入。
-    /// `endCommitSent` 为真时记下首个确认的 item 作为 End item。
-    void OnCommitted(const std::string& itemId, bool endCommitSent) {
+    /// 序号对齐到 End commit 时记下该确认的 item 作为 End item。
+    void OnCommitted(const std::string& itemId) {
+        ++acksReceived_;
+        const bool isEndAck = endCommitSent_ && endCommitOrdinal_ > 0 &&
+                              acksReceived_ + commitRejections_ == endCommitOrdinal_;
         if (itemId.empty()) return;
         itemsInFlight_.insert(itemId);
-        if (endCommitSent && endItemId_.empty()) endItemId_ = itemId;
+        if (isEndAck && endItemId_.empty()) endItemId_ = itemId;
     }
 
     /// 收到 `conversation.item.input_audio_transcription.completed` 时判定是否最终 item，
@@ -38,11 +57,13 @@ public:
     /// 判定规则（按优先级）：
     /// - End commit 未发出 → 非最终（周期 commit 的结果）；
     /// - 已知 End item id 且本次事件带 item_id → 精确匹配；
+    /// - 事件不带 item_id → 以在途集合是否清空判定；
     /// - 未知 End item id 且事件带 item_id → 若该 id **不在**在途集合中，说明它是
     ///   服务端未确认过的 commit（被 error 拒绝，或该部署不回 committed ack）产生的，
-    ///   在 End 之后出现即为最终；否则它是已确认的周期 item，非最终。
+    ///   在 End 之后出现即为最终；但若 End 发出时仍有更早的周期 commit 尚未确认，
+    ///   则先禁用这条提前判定，避免把无 ack 部署的周期 item 误判为最终（issue #125），
+    ///   等 ack 对齐/在途集合清空或 End 预算/空闲超时兜底。
     ///   这条规则正是 issue #44 的修复点：否则会退化成「等满兜底超时」。
-    /// - 事件不带 item_id（或未知 End id 且集合为空）→ 以在途集合是否清空判定。
     bool OnCompleted(const std::string& itemId) {
         const bool isFinal = IsFinalCompletedItem(itemId);
         Remove(itemId);
@@ -53,7 +74,11 @@ public:
     void OnFailed(const std::string& itemId) { Remove(itemId); }
 
     /// End commit 已送达（本地发送成功）时调用，用于后续登记 End item。
-    void MarkEndCommitSent() { endCommitSent_ = true; }
+    void MarkEndCommitSent() {
+        ++commitsSent_;
+        endCommitOrdinal_ = commitsSent_;
+        endCommitSent_ = true;
+    }
 
     bool EndCommitSent() const { return endCommitSent_; }
 
@@ -64,10 +89,18 @@ public:
     const std::string& EndItemId() const { return endItemId_; }
 
 private:
+    /// End 发出时是否还有更早的周期 commit 没有得到服务端响应（ack 或 error）。
+    bool HasPendingPreEndCommits() const {
+        if (!endCommitSent_ || endCommitOrdinal_ == 0) return false;
+        const size_t priorCommits = endCommitOrdinal_ - 1;
+        return acksReceived_ + commitRejections_ < priorCommits;
+    }
+
     bool IsFinalCompletedItem(const std::string& itemId) const {
         if (!endCommitSent_) return false;
         if (!endItemId_.empty() && !itemId.empty()) return itemId == endItemId_;
         if (itemId.empty()) return itemsInFlight_.empty();
+        if (HasPendingPreEndCommits()) return false;
         // 未知 End item id：未确认过的 item（不在在途集合）即为最终；
         // 已确认的周期 item 仍按非最终处理，避免用周期文本提前收尾。
         return itemsInFlight_.find(itemId) == itemsInFlight_.end();
@@ -82,6 +115,10 @@ private:
     std::set<std::string> itemsInFlight_;
     std::string endItemId_;
     bool endCommitSent_ = false;
+    size_t commitsSent_ = 0;
+    size_t acksReceived_ = 0;
+    size_t commitRejections_ = 0;
+    size_t endCommitOrdinal_ = 0;
 };
 
 } // namespace fcitx
