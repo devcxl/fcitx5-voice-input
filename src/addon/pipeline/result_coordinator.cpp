@@ -34,6 +34,27 @@ void ResultCoordinator::Start(uint64_t firstUtteranceId,
     if (client) client->Activate(generation);
 }
 
+void ResultCoordinator::RotateGeneration(uint64_t nextUtteranceId,
+                                         uint64_t generation) {
+    std::shared_ptr<LLMClient> client;
+    bool notifyClient = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (closed_) return;
+        generation_ = generation;
+        if (accepting_) {
+            sessions_.clear();
+            orderedResults_.Reset(nextUtteranceId);
+            resultQueue_.Clear();
+            notifyClient = true;
+        }
+        client = llmClient_;
+    }
+    // LLMClient 的取消状态同样按 generation 隔离：不更新会让新代次的 LLM
+    // 请求被误判为过期而跳过，旧代次请求也会继续运行。
+    if (notifyClient && client) client->Activate(generation);
+}
+
 std::shared_ptr<LLMClient> ResultCoordinator::DeactivateLocked(
     uint64_t nextUtteranceId, bool permanently) {
     accepting_ = false;

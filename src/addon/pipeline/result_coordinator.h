@@ -35,6 +35,11 @@ public:
     };
 
     void Start(uint64_t firstUtteranceId, uint64_t generation);
+    /// 运行中轮换 generation（后端/引擎热切换，见 VoiceInputEngine::DropAsrEngine）：
+    /// 丢弃旧 generation 的在途会话、保序缓冲与结果队列，并取消旧代次 LLM 请求；
+    /// 保留当前 accepting 状态与 utteranceId 序列，后续会话按新 generation 接受。
+    /// nextUtteranceId 必须与下一次 Begin 分配的 utteranceId 一致。
+    void RotateGeneration(uint64_t nextUtteranceId, uint64_t generation);
     void Pause(uint64_t nextUtteranceId);
     void Close(uint64_t nextUtteranceId);
 
