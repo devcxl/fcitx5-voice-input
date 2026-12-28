@@ -364,6 +364,9 @@ int RunStopDuringCallback(FakePw& fp) {
     // 同一场景覆盖重启与析构路径：再次 Start，然后由另一线程析构。
     fp.reset();
     fp.setSampleValue(0.5f);
+    // 第一次 capture 在 Stop 前可能已向共享队列交付过 0.25 帧；清掉旧残留，
+    // 否则重启后的首帧断言会把旧帧误判为重启失败（CI 偶发）。
+    queue.Clear();
     auto restarted = std::make_unique<fcitx::PipeWireCapture>();
     restarted->SetFrameQueue(&queue);
     Check(restarted->Start(), "capture restarts after Stop");
