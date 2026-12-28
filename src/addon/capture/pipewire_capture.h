@@ -34,6 +34,7 @@ private:
     bool LoadLib();
     void UnloadLib();
     void Cleanup();
+    void DestroyStream();
     void DrainLoop();
     size_t DiscardPendingSamples();
     void PushSamples(const float* pcm, size_t frames);
@@ -54,6 +55,7 @@ private:
         decltype(&::pw_stream_new) pw_stream_new = nullptr;
         decltype(&::pw_stream_add_listener) pw_stream_add_listener = nullptr;
         decltype(&::pw_stream_connect) pw_stream_connect = nullptr;
+        decltype(&::pw_stream_disconnect) pw_stream_disconnect = nullptr;
         decltype(&::pw_stream_dequeue_buffer) pw_stream_dequeue_buffer = nullptr;
         decltype(&::pw_stream_queue_buffer) pw_stream_queue_buffer = nullptr;
         decltype(&::pw_stream_destroy) pw_stream_destroy = nullptr;
@@ -61,14 +63,17 @@ private:
         decltype(&::pw_thread_loop_destroy) pw_thread_loop_destroy = nullptr;
         decltype(&::pw_thread_loop_start) pw_thread_loop_start = nullptr;
         decltype(&::pw_thread_loop_stop) pw_thread_loop_stop = nullptr;
+        decltype(&::pw_thread_loop_lock) pw_thread_loop_lock = nullptr;
+        decltype(&::pw_thread_loop_unlock) pw_thread_loop_unlock = nullptr;
         decltype(&::pw_stream_state_as_string) pw_stream_state_as_string = nullptr;
         bool valid() const {
             return handle && pw_init && pw_thread_loop_new && pw_thread_loop_get_loop &&
                    pw_context_new && pw_context_connect && pw_context_destroy &&
                    pw_properties_new && pw_stream_new && pw_stream_add_listener &&
-                   pw_stream_connect && pw_stream_dequeue_buffer && pw_stream_queue_buffer &&
-                   pw_stream_destroy && pw_core_disconnect && pw_thread_loop_destroy &&
-                   pw_thread_loop_start && pw_thread_loop_stop && pw_stream_state_as_string;
+                   pw_stream_connect && pw_stream_disconnect && pw_stream_dequeue_buffer &&
+                   pw_stream_queue_buffer && pw_stream_destroy && pw_core_disconnect &&
+                   pw_thread_loop_destroy && pw_thread_loop_start && pw_thread_loop_stop &&
+                   pw_thread_loop_lock && pw_thread_loop_unlock && pw_stream_state_as_string;
         }
     };
 
@@ -77,6 +82,8 @@ private:
     pw_context* context_ = nullptr;
     pw_core* core_ = nullptr;
     pw_stream* stream_ = nullptr;
+    bool streamConnected_ = false;
+    bool loopStarted_ = false;
 
     std::unique_ptr<AudioRingBuffer> ringBuffer_;
     AudioFrameAssembler frameAssembler_;

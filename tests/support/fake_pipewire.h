@@ -11,10 +11,12 @@
 // dlopen 该库并 dlsym 下列符号获得控制权；测试可执行文件**不链接**本库，也不链接
 // 真实 libpipewire-0.3，以保证 capture 的 dlopen 路径被真实覆盖。
 //
-// 行为模拟：thread_loop / stream / spa_buffer 的最小模型，一个连续定时触发的
-// 单线程 RT 回调（串行化，贴近真实 data-loop）。可控输入：每样本 float 值、
-// 每 buffer 样本数、回调间隔、一次有界（≤2s）held-next-dequeue 屏障、注入
-// stream ERROR。Stop（pw_thread_loop_stop）会释放屏障并 join RT 线程，不 detach。
+// 行为模拟：thread_loop / stream / spa_buffer 的最小模型。main loop 线程与
+// data-loop RT 回调线程分离：pw_thread_loop_stop() 只 join main loop 线程，RT
+// 回调线程持续运行直到 pw_context_destroy()。pw_stream_disconnect() 停止调度新
+// 回调并等待在途回调结束；pw_stream_destroy() 若发现 stream 仍连接或回调仍在
+// 运行，会记录违规计数。可控输入：每样本 float 值、每 buffer 样本数、回调间隔、
+// 一次有界（≤2s）held-next-dequeue 屏障、注入 stream ERROR。
 //
 // 该假库不接触真实 PipeWire 服务、设备或网络，也不写入任何构建目录以外的路径。
 
@@ -27,6 +29,7 @@ void fakepw_reset(void);
 unsigned fakepw_stream_new_count(void);
 unsigned fakepw_stream_destroy_count(void);
 unsigned fakepw_stream_connect_count(void);
+unsigned fakepw_stream_disconnect_count(void);
 unsigned fakepw_stream_queue_count(void);
 unsigned fakepw_core_disconnect_count(void);
 unsigned fakepw_context_destroy_count(void);
@@ -34,6 +37,13 @@ unsigned fakepw_thread_loop_start_count(void);
 unsigned fakepw_thread_loop_stop_count(void);
 unsigned fakepw_thread_loop_destroy_count(void);
 unsigned fakepw_dequeue_count(void);
+
+// 生命周期违规与操作顺序观测。
+unsigned fakepw_destroy_while_callback_active_count(void);
+unsigned fakepw_destroy_while_connected_count(void);
+// 返回写入 buffer 的字节数；内容为以 ';' 分隔的操作序列，例如
+// "stream_disconnect;stream_destroy;core_disconnect;context_destroy;loop_stop;..."。
+unsigned fakepw_operation_log(char* buffer, unsigned size);
 
 // 可控输入（在 Start 前设置）。
 void fakepw_set_sample_value(float value);          // 每个 float 样本写入的值

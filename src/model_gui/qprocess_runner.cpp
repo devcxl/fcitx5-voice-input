@@ -17,6 +17,8 @@ namespace {
 
 /// stdout 缓冲区的防御性上限：协议行远小于此值，避免异常输入撑爆内存。
 constexpr int kStdoutBufferLimit = 64 * 1024;
+/// stderr 同样设置防御性上限，避免异常进程无限输出撑爆内存。
+constexpr int kStderrBufferLimit = 64 * 1024;
 /// waitForStarted 只是本地进程创建，3s 足够且不会长时间阻塞界面。
 constexpr int kStartTimeoutMs = 3000;
 /// SIGKILL 之后的最后回收等待上限。
@@ -180,16 +182,10 @@ void QProcessRunner::finishRun(int exitCode, int exitStatus, bool emitSignal) {
     stdoutBuffer_ += process_->readAllStandardOutput();
     stderrBuffer_ += process_->readAllStandardError();
 
-    if (!stdoutBuffer_.isEmpty()) {
-        const auto rest = stdoutBuffer_;
-        stdoutBuffer_.clear();
-        consumeStdoutLine(rest);
-    }
-    if (!stderrBuffer_.isEmpty()) {
-        const auto text = QString::fromUtf8(stderrBuffer_).trimmed();
-        stderrBuffer_.clear();
-        consumeStderrRemainder(text);
-    }
+    // 剩余缓冲区可能包含多行 JSONL（例如 start\nresult\n），必须按行拆分，
+    // 不能整体当作一行交给协议解析。
+    drainStdoutLines(true);
+    drainStderrLines(true);
 
     buildFinalResult(exitCode, exitStatus, emitSignal);
 }
@@ -203,6 +199,15 @@ void QProcessRunner::resetRunState() {
 
 void QProcessRunner::handleStdout() {
     stdoutBuffer_ += process_->readAllStandardOutput();
+    drainStdoutLines(false);
+}
+
+void QProcessRunner::handleStderr() {
+    stderrBuffer_ += process_->readAllStandardError();
+    drainStderrLines(false);
+}
+
+void QProcessRunner::drainStdoutLines(bool flushRemainder) {
     while (true) {
         const int newline = stdoutBuffer_.indexOf('\n');
         if (newline < 0) {
@@ -215,6 +220,15 @@ void QProcessRunner::handleStdout() {
         }
         consumeStdoutLine(line);
     }
+    if (flushRemainder) {
+        // 收尾：末尾无换行的残余也提交一次。
+        if (!stdoutBuffer_.isEmpty()) {
+            const auto rest = stdoutBuffer_;
+            stdoutBuffer_.clear();
+            consumeStdoutLine(rest);
+        }
+        return;
+    }
     // 防御性上限：协议不会输出超长行，避免异常输入撑爆内存。
     if (stdoutBuffer_.size() > kStdoutBufferLimit) {
         const auto chunk = stdoutBuffer_;
@@ -223,8 +237,7 @@ void QProcessRunner::handleStdout() {
     }
 }
 
-void QProcessRunner::handleStderr() {
-    stderrBuffer_ += process_->readAllStandardError();
+void QProcessRunner::drainStderrLines(bool flushRemainder) {
     while (true) {
         const int newline = stderrBuffer_.indexOf('\n');
         if (newline < 0) {
@@ -236,6 +249,19 @@ void QProcessRunner::handleStderr() {
             line.chop(1);
         }
         consumeStderrLine(QString::fromUtf8(line).trimmed());
+    }
+    if (flushRemainder) {
+        if (!stderrBuffer_.isEmpty()) {
+            const auto text = QString::fromUtf8(stderrBuffer_).trimmed();
+            stderrBuffer_.clear();
+            consumeStderrRemainder(text);
+        }
+        return;
+    }
+    if (stderrBuffer_.size() > kStderrBufferLimit) {
+        const auto chunk = stderrBuffer_;
+        stderrBuffer_.clear();
+        consumeStderrLine(QString::fromUtf8(chunk).trimmed());
     }
 }
 

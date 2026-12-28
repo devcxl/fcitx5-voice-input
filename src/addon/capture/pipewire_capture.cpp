@@ -62,6 +62,7 @@ bool PipeWireCapture::LoadLib() {
         PW_LOAD(pw_stream_new);
         PW_LOAD(pw_stream_add_listener);
         PW_LOAD(pw_stream_connect);
+        PW_LOAD(pw_stream_disconnect);
         PW_LOAD(pw_stream_dequeue_buffer);
         PW_LOAD(pw_stream_queue_buffer);
         PW_LOAD(pw_stream_destroy);
@@ -69,6 +70,8 @@ bool PipeWireCapture::LoadLib() {
         PW_LOAD(pw_thread_loop_destroy);
         PW_LOAD(pw_thread_loop_start);
         PW_LOAD(pw_thread_loop_stop);
+        PW_LOAD(pw_thread_loop_lock);
+        PW_LOAD(pw_thread_loop_unlock);
         PW_LOAD(pw_stream_state_as_string);
 #undef PW_LOAD
 
@@ -186,6 +189,7 @@ bool PipeWireCapture::Start() {
         return false;
     }
 
+    streamConnected_ = true;
     running_ = true;
     if (pw_.pw_thread_loop_start(loop_) < 0) {
         running_ = false;
@@ -194,6 +198,7 @@ bool PipeWireCapture::Start() {
         UnloadLib();
         return false;
     }
+    loopStarted_ = true;
 
     // Start drain thread: ring buffer → AudioFrame → frameQueue_
     drainRunning_ = true;
@@ -207,11 +212,11 @@ void PipeWireCapture::Stop() {
     if (!loop_ && !drainThread_) return;
     running_ = false;
 
-    // 先停止 PipeWire 回调，再关闭 drain，避免 drain 已退出后继续写入 ring buffer。
-    if (loop_) {
-        pw_.pw_thread_loop_stop(loop_);
-    }
+    // 先停止 producer：保持 thread loop 运行，在锁内 disconnect/destroy stream，
+    // 确保 RT process 回调不再触发且不会访问销毁中的 stream_。
+    DestroyStream();
 
+    // 再停止 drain 并丢弃残留样本。
     drainRunning_ = false;
     if (drainThread_ && drainThread_->joinable()) {
         drainThread_->join();
@@ -227,17 +232,34 @@ void PipeWireCapture::Stop() {
                      << ringDropped << " drain=" << drainDiscarded;
     }
 
+    // Cleanup 依次销毁 core/context（收敛 data-loop）、停止并销毁 thread loop，
+    // 最后才安全 UnloadLib。
     Cleanup();
     UnloadLib();
     running_ = false;
     FCITX_INFO() << "[voice-input:pw] Capture stopped";
 }
 
-void PipeWireCapture::Cleanup() {
-    if (stream_) {
-        pw_.pw_stream_destroy(stream_);
-        stream_ = nullptr;
+void PipeWireCapture::DestroyStream() {
+    if (!stream_) return;
+
+    const bool lockHeld = loop_ && loopStarted_;
+    if (lockHeld) {
+        pw_.pw_thread_loop_lock(loop_);
     }
+    if (streamConnected_) {
+        pw_.pw_stream_disconnect(stream_);
+        streamConnected_ = false;
+    }
+    pw_.pw_stream_destroy(stream_);
+    stream_ = nullptr;
+    if (lockHeld) {
+        pw_.pw_thread_loop_unlock(loop_);
+    }
+}
+
+void PipeWireCapture::Cleanup() {
+    DestroyStream();
     if (core_) {
         pw_.pw_core_disconnect(core_);
         core_ = nullptr;
@@ -247,6 +269,10 @@ void PipeWireCapture::Cleanup() {
         context_ = nullptr;
     }
     if (loop_) {
+        if (loopStarted_) {
+            pw_.pw_thread_loop_stop(loop_);
+            loopStarted_ = false;
+        }
         pw_.pw_thread_loop_destroy(loop_);
         loop_ = nullptr;
     }
