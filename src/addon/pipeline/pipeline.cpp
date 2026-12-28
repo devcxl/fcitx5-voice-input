@@ -105,11 +105,23 @@ void Pipeline::SetAsrEngine(std::unique_ptr<AsrEngine> engine) {
     }
 
     std::shared_ptr<AsrEngine> previousEngine;
+    std::shared_ptr<AsrSession> previousSession;
     {
         std::lock_guard<std::mutex> lock(engineMutex_);
         results_->SkipAllSessions();
+        // 引擎替换必须同时摘除 dispatcher 持有的旧会话：
+        // 否则旧会话仍会继续接收后续语音帧，直到 End/下次 Begin。
+        if (activeSession_) {
+            previousSession = std::move(activeSession_);
+            activeSessionId_ = 0;
+            pendingAsrAudio_.clear();
+        }
         previousEngine = std::move(asrEngine_);
         asrEngine_ = std::move(enginePtr);
+    }
+    if (previousSession) {
+        previousSession->Cancel();
+        reaper_->Add(std::move(previousSession));
     }
     if (previousEngine) previousEngine->CancelAllSessions();
 }
@@ -371,7 +383,9 @@ void Pipeline::AsrDispatcherLoop() {
             break;
         }
 
-        case SpeechEventType::Audio:
+        case SpeechEventType::Audio: {
+            // 与 SetAsrEngine 互斥：引擎替换摘除旧会话后不得再喂入新音频。
+            std::lock_guard<std::mutex> engineLock(engineMutex_);
             if (!activeSession_ || ev.pcm.empty()) break;
 
             pendingAsrAudio_.reserve(pendingAsrAudio_.size() + ev.pcm.size());
@@ -387,8 +401,10 @@ void Pipeline::AsrDispatcherLoop() {
                 pendingAsrAudio_.clear();
             }
             break;
+        }
 
-        case SpeechEventType::End:
+        case SpeechEventType::End: {
+            std::lock_guard<std::mutex> engineLock(engineMutex_);
             if (activeSession_) {
                 if (!pendingAsrAudio_.empty()) {
                     activeSession_->FeedAudio(
@@ -402,8 +418,10 @@ void Pipeline::AsrDispatcherLoop() {
                 activeSessionId_ = 0;
             }
             break;
+        }
 
-        case SpeechEventType::Cancel:
+        case SpeechEventType::Cancel: {
+            std::lock_guard<std::mutex> engineLock(engineMutex_);
             if (activeSession_) {
                 results_->SkipSession(activeSessionId_);
                 activeSession_->Cancel();
@@ -414,6 +432,7 @@ void Pipeline::AsrDispatcherLoop() {
             }
             pendingAsrAudio_.clear();
             break;
+        }
         }
     }
 }

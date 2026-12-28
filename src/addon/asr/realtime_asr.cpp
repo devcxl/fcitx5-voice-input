@@ -208,12 +208,16 @@ void RealtimeAsrSession::WorkerLoop() {
                     // 服务端确认 commit：把将要生成转写的 item 记入在途集合。
                     // 以服务端确认而非本地发送为准，避免把被服务端拒绝的 commit 计入；
                     // End commit 的 item 另外记下 id，用于精确判定最终 item。
-                    commits.OnCommitted(event.itemId,
-                                        commits.EndCommitSent());
+                    commits.OnCommitted(event.itemId);
                 } else if (event.type == realtime_protocol::EventType::Error) {
                     // 服务端错误必须可见（issue #44：原先完全静默，用户无法区分
                     // 「网络慢」与「服务端拒绝」）。错误不会产生转写 item，
-                    // 故不计入在途集合，也无法（不应）靠它推进终态判定。
+                    // 故不计入在途集合，也无法（不应）靠它推进终态判定；
+                    // 但被拒绝的 commit 会消耗一个发送序号却不会回 committed ack，
+                    // 必须从待确认序列里剔除，否则后续 End ack 永远无法对齐序号。
+                    if (event.errorCode.find("commit") != std::string::npos) {
+                        commits.OnCommitRejected();
+                    }
                     FCITX_WARN() << "[voice-input:realtime] server error session=" << sid
                                  << (event.error.empty() ? std::string() : ": " + event.error);
                     reportError(event.error.empty() ? "Realtime server error" : event.error);
@@ -302,6 +306,7 @@ void RealtimeAsrSession::WorkerLoop() {
                     reconnectNeeded = true;
                     break;
                 }
+                commits.OnCommitSent();
                 lastCommitTime = now;
                 appendedSinceCommit = false;
             }
@@ -334,6 +339,7 @@ void RealtimeAsrSession::WorkerLoop() {
                                       WsAbort::CancelOrFinished(
                                           state_->cancelled, state_->finished))) {
                     // 在途 item 由服务端的 input_audio_buffer.committed 确认后登记
+                    commits.OnCommitSent();
                 } else {
                     FCITX_ERROR() << "[voice-input:realtime] 30min commit failed session=" << sid;
                 }

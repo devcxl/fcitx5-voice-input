@@ -152,7 +152,8 @@ add_dependencies(engine_backend_switch_test voice-input-addon)
 foreach(scenario cloud-sync inactive-subconfig model-notify-inactive switch-fail
                  status-readonly model-notify-active reload-fail-keeps-old
                  destroy-while-loading rapid-local-cloud-local switch-away-status
-                 local-switch-rotation)
+                 local-switch-rotation cloud-switch-rotation
+                 local-reload-rotation)
     add_test(NAME engine_backend_${scenario}
         COMMAND engine_backend_switch_test ${scenario})
     set_tests_properties(engine_backend_${scenario} PROPERTIES TIMEOUT 10)

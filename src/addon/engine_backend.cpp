@@ -237,6 +237,8 @@ void VoiceInputEngine::ReloadAsrBackend(const char* reason) {
         if (engine) {
             pipeline_->SetAsrEngine(std::move(engine));
             installedBackend_ = snapshot.backend;
+            // 云端同步替换同样要轮换运行中代次，作废旧引擎在途 ASR/LLM 结果。
+            RotateAsrGeneration();
             UpdateModelStatus(snapshot.backend, "ready", "");
             FCITX_INFO() << "[voice-input] ASR backend ready: backend="
                          << snapshot.backend << " reason=" << reason;
@@ -304,6 +306,8 @@ void VoiceInputEngine::ApplyPreparedAsrBackend(
     const AsrModelIdentity identity = engine->ModelIdentity();
     pipeline_->SetAsrEngine(std::move(engine));
     installedBackend_ = backend;
+    // 本地准备完成（含同后端 keepOld 重载）也是引擎替换，必须轮换运行中代次。
+    RotateAsrGeneration();
     UpdateModelStatus(backend, "ready", "");
     UpdateModelIdentity(backend, identity);
     FCITX_INFO() << "[voice-input] local model ready: backend=" << backend
