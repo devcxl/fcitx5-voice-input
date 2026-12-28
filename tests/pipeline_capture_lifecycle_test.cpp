@@ -10,6 +10,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -109,12 +110,20 @@ int NumberAfter(const std::string& line, std::string_view field) {
 struct RecognitionLog {
     std::atomic<unsigned> sessions{0};
     std::atomic<unsigned> cancellations{0};
+    std::atomic<uint64_t> lastSessionId{0};
     std::mutex mutex;
     std::vector<int> samples;
+    std::unordered_map<uint64_t, size_t> samplesBySession;
 
     size_t Size() {
         std::lock_guard<std::mutex> lock(mutex);
         return samples.size();
+    }
+
+    size_t SamplesFor(uint64_t sessionId) {
+        std::lock_guard<std::mutex> lock(mutex);
+        auto it = samplesBySession.find(sessionId);
+        return it == samplesBySession.end() ? 0 : it->second;
     }
 };
 
@@ -125,9 +134,11 @@ class TestSession final : public fcitx::AsrSession {
 public:
     TestSession(uint64_t id, RecognitionLog& log) : log_(log) {
         state_->sessionId = id;
+        log_.lastSessionId.store(id);
     }
     void FeedAudio(const float* pcm, size_t frames) override {
         std::lock_guard<std::mutex> lock(log_.mutex);
+        log_.samplesBySession[state_->sessionId] += frames;
         for (size_t i = 0; i < frames; ++i) {
             log_.samples.push_back(static_cast<int>(std::lround(pcm[i] * 32768)));
         }
@@ -405,6 +416,44 @@ int main() {
             g_vadUtteranceFrames.store(0);
             Require(fakepulse_protocol_violations() == 0,
                     "libpulse thread/lock contract violated during rotation");
+        }
+
+        // 运行中替换引擎必须同时摘除旧 activeSession_（issue #128）：
+        // 旧会话被取消并交给 reaper，且不再接收新音频。
+        {
+            LogFileCapture capture("pipeline-engine-switch-session");
+            capture.Begin(false);
+            fakepulse_reset();
+            fakepulse_set_read_sample_value(6666);
+            RecognitionLog log;
+            g_vadUtteranceFrames.store(0);
+            {
+                fcitx::Pipeline pipeline;
+                pipeline.Init(fcitx::VoiceInputConfig{});
+                pipeline.SetAsrEngine(std::make_unique<TestEngine>(log));
+                pipeline.SetGeneration(1);
+                pipeline.Start();
+                Require(WaitFor([&] { return log.Size() > 0; }),
+                        "old engine session never received audio");
+                const uint64_t oldSessionId = log.lastSessionId.load();
+                const size_t oldSamplesBefore = log.SamplesFor(oldSessionId);
+                const auto readsBefore = fakepulse_read_count();
+
+                pipeline.SetAsrEngine(std::make_unique<TestEngine>(log));
+                pipeline.RotateGeneration(9);
+                Require(WaitFor([&] {
+                            return fakepulse_read_count() >= readsBefore + 12;
+                        }),
+                        "capture stopped producing frames after engine switch");
+                std::this_thread::sleep_for(20ms);
+                Require(log.cancellations == 1,
+                        "engine switch did not cancel the old active session");
+                Require(log.SamplesFor(oldSessionId) == oldSamplesBefore,
+                        "old active session received audio after engine switch");
+                pipeline.Stop();
+            }
+            Require(fakepulse_protocol_violations() == 0,
+                    "libpulse thread/lock contract violated during engine switch");
         }
 
         std::cout << "PASS: focus pause retains capture without recognition or replay; "

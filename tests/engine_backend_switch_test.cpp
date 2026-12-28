@@ -319,6 +319,81 @@ int main(int argc, char** argv) {
         return rc;
     }
 
+    if (scenario == "cloud-switch-rotation") {
+        if (boundary.installs.size() != 1 || !boundary.rotations.empty()) {
+            return 1 + std::fprintf(stderr,
+                                    "FAIL: unexpected initial cloud state\n");
+        }
+        at(10, [&] {
+            fcitx::RawConfig cloud;
+            cloud.setValueByPath("ActiveBackend", "deepseek");
+            engine->setConfig(cloud);
+        });
+        at(100, [&] {
+            if (boundary.installs.size() != 2 ||
+                boundary.installs[1] != "deepseek") {
+                fail("cloud->cloud switch did not replace the engine");
+                return;
+            }
+            if (boundary.rotations.size() != 1 ||
+                boundary.rotations[0] != 2) {
+                fail("cloud->cloud switch did not rotate generation once");
+                return;
+            }
+            std::printf("PASS: cloud->cloud switch rotates generation\n");
+            finish(0);
+        });
+        instance.eventLoop().exec();
+        return rc;
+    }
+
+    if (scenario == "local-reload-rotation") {
+        g_localInitSucceeds.store(true);
+        at(10, [&] {
+            fcitx::RawConfig local;
+            local.setValueByPath("ActiveBackend", "sherpa_offline");
+            engine->setConfig(local);
+        });
+        at(250, [&] {
+            if (boundary.installs.empty() ||
+                boundary.installs.back() != "sherpa_offline") {
+                fail("injected local backend did not become ready");
+                return;
+            }
+            if (boundary.rotations.size() != 2 ||
+                boundary.rotations[0] != 2 ||
+                boundary.rotations[1] != 3) {
+                fail("cloud->local did not rotate on drop and apply");
+                return;
+            }
+            // 同一后端 keepOld 重载成功后也必须轮换 generations。
+            fcitx::RawConfig sub;
+            sub.setValueByPath("NumThreads", "4");
+            engine->setSubConfig("asr/sherpa_offline", sub);
+        });
+        at(500, [&] {
+            if (boundary.installs.size() != 4 ||
+                boundary.installs[2] != "sherpa_offline" ||
+                boundary.installs[3] != "sherpa_offline") {
+                fail("same-backend local reload did not replace the engine");
+                return;
+            }
+            if (boundary.rotations.size() != 3 ||
+                boundary.rotations[2] != 4) {
+                fail("same-backend local reload did not rotate generation");
+                return;
+            }
+            if (StatusOf(*engine, entry, *context) != "语音输入就绪") {
+                fail("ready status missing after local reload");
+                return;
+            }
+            std::printf("PASS: local apply and same-backend reload rotate generation\n");
+            finish(0);
+        });
+        instance.eventLoop().exec();
+        return rc;
+    }
+
     if (scenario == "destroy-while-loading") {
         fcitx::RawConfig localConfig;
         localConfig.setValueByPath("ActiveBackend", "sherpa_offline");
