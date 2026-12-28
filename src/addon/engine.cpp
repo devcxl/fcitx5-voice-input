@@ -117,6 +117,7 @@ VoiceInputEngine::~VoiceInputEngine() {
 }
 
 void VoiceInputEngine::reloadConfig() {
+    const std::string previousBackend = *config_.activeBackend;
     readAsIni(config_, "conf/voiceinput.conf");
     // 子配置路径 / INI 文件名只来自注册表，避免多点手写同步。
     for (const auto& backend : kAsrBackends) {
@@ -126,6 +127,17 @@ void VoiceInputEngine::reloadConfig() {
     }
     FCITX_INFO() << "[voice-input] reloadConfig: backend="
                  << *config_.activeBackend;
+
+    // 构造期 reloadConfig 只读入配置，运行态在 initialize 时统一建立。
+    if (!initialized_) return;
+    // 外部 reload 后必须把读入的配置同步到运行态，否则 config_ 与已装入的
+    // 引擎/LLM 客户端永久不一致。
+    pipeline_->SetConfig(config_);
+    ReloadLlmClient();
+    const bool backendChanged = (*config_.activeBackend != previousBackend);
+    if (backendChanged || installedBackend_ != *config_.activeBackend) {
+        ReloadAsrBackend("reload-config");
+    }
 }
 
 void VoiceInputEngine::setConfig(const RawConfig& rawConfig) {

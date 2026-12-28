@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include <fcitx-config/iniparser.h>
 #include <fcitx-utils/event.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
@@ -164,6 +165,54 @@ int main() {
     if (boundary.clientPresent.size() != 5 || boundary.clientPresent.back()) {
         std::fprintf(stderr,
                      "FAIL: enabling LLM with empty model must clear LLMClient\n");
+        return 1;
+    }
+
+    // 6. 外部改写 asr/openai 配置文件后 reloadConfig：启用 LLM 必须热更新，
+    //    且活跃后端未变（volcengine）时不得重建 ASR 引擎。
+    const size_t asrInstallsBeforeReload = boundary.asrInstalls.size();
+    if (!fcitx::safeSaveAsIni(MakeOpenaiRaw(true, "reload-model", false, "润色"),
+                              "conf/voiceinput-openai.conf")) {
+        std::fprintf(stderr, "FAIL: cannot write openai config for reload\n");
+        return 1;
+    }
+    engine->reloadConfig();
+    if (boundary.clientPresent.size() != 6 || !boundary.clientPresent.back()) {
+        std::fprintf(stderr,
+                     "FAIL: reloadConfig did not enable LLMClient\n");
+        return 1;
+    }
+    if (boundary.streamFlags.size() != 6 || boundary.streamFlags.back()) {
+        std::fprintf(stderr,
+                     "FAIL: reloadConfig did not sync LLMStream=false\n");
+        return 1;
+    }
+    if (boundary.asrInstalls.size() != asrInstallsBeforeReload) {
+        std::fprintf(stderr,
+                     "FAIL: LLM-only reloadConfig rebuilt ASR engine\n");
+        return 1;
+    }
+
+    // 7. 外部禁用 LLM 后 reloadConfig：必须清空客户端并恢复 stream=true。
+    if (!fcitx::safeSaveAsIni(MakeOpenaiRaw(false, "reload-model", true, ""),
+                              "conf/voiceinput-openai.conf")) {
+        std::fprintf(stderr, "FAIL: cannot write disabled openai config\n");
+        return 1;
+    }
+    engine->reloadConfig();
+    if (boundary.clientPresent.size() != 7 || boundary.clientPresent.back()) {
+        std::fprintf(stderr,
+                     "FAIL: reloadConfig did not clear LLMClient\n");
+        return 1;
+    }
+    if (boundary.streamFlags.size() != 7 || !boundary.streamFlags.back()) {
+        std::fprintf(stderr,
+                     "FAIL: reloadConfig did not sync LLMStream=true\n");
+        return 1;
+    }
+    if (boundary.asrInstalls.size() != asrInstallsBeforeReload) {
+        std::fprintf(stderr,
+                     "FAIL: LLM disable reloadConfig rebuilt ASR engine\n");
         return 1;
     }
 
