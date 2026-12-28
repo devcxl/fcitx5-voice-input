@@ -80,8 +80,11 @@ private:
 
     int speechFrames_ = 0;
     int silenceFrames_ = 0;
-    int64_t startMs_ = 0;
-    int64_t lastSpeechMs_ = 0;
+    int64_t startMs_ = 0;  // Begin 事件时间戳（按实际已有 pre-roll 回推）
+    // 时长按已推送样本数累计（不含 pre-roll），避免 pre-roll 计入或采集积压
+    // 导致时间戳失真。
+    uint64_t utteranceSamples_ = 0;   // onset 起已推送样本数（含尾静音）
+    uint64_t lastSpeechSamples_ = 0;  // 最近一次语音帧时的累计样本数
 };
 
 } // namespace fcitx
